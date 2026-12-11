@@ -85,6 +85,13 @@
   select public.change_admin_passcode('기존암호', '새암호');
   ```
 
+- 암호를 잊었다면 (SQL Editor에서):
+
+  ```sql
+  delete from public.app_settings where key = 'admin_passcode_hash';
+  select public.set_admin_passcode('새암호');
+  ```
+
 ---
 
 ## 파일 구조

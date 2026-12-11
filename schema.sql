@@ -235,7 +235,7 @@ begin
     where id = v_id
     returning * into v_row;
 
-    if v_row.id is null then
+    if not found then
       raise exception '선수를 찾을 수 없습니다.';
     end if;
   end if;
@@ -343,12 +343,17 @@ $$;
 -- ------------------------------------------------------------
 grant execute on function public.verify_admin(text)               to anon, authenticated;
 grant execute on function public.admin_configured()               to anon, authenticated;
-grant execute on function public.set_admin_passcode(text)         to anon, authenticated;
 grant execute on function public.change_admin_passcode(text,text) to anon, authenticated;
 grant execute on function public.upsert_player(text, jsonb)       to anon, authenticated;
 grant execute on function public.delete_player(text, uuid)        to anon, authenticated;
 grant execute on function public.save_match(text, jsonb)          to anon, authenticated;
 grant execute on function public.delete_match(text, uuid)         to anon, authenticated;
+
+-- 내부 헬퍼와 '암호 설정' 함수는 API로 노출하지 않습니다. (SQL Editor에서만 실행)
+-- 기존 암호가 없는 틈에 남이 암호를 선점하는 것을 막습니다.
+revoke all on function public._hash_passcode(text)     from public, anon, authenticated;
+revoke all on function public._check_admin(text)       from public, anon, authenticated;
+revoke all on function public.set_admin_passcode(text) from public, anon, authenticated;
 
 -- ============================================================
 --  7. 관리자 암호 설정 (딱 한 번)
