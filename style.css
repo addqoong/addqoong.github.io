@@ -303,9 +303,9 @@ body.is-admin .admin-block{display:block !important}
 /* position icons (롤 공식 포지션 아이콘 PNG) */
 .pos-ico{display:inline-block;vertical-align:-3px;flex:none;width:16px;height:16px;object-fit:contain}
 .pos-tag{display:inline-flex;align-items:center;gap:4px}
-.pcard .meta .pos-tag .pos-ico{width:13px;height:13px}
+.pcard .meta .pos-tag .pos-ico{width:15px;height:15px}
 .tr .pos{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
-.tr .pos .pos-ico{width:14px;height:14px}
+.tr .pos .pos-ico{width:15px;height:15px}
 .pos-sep{color:var(--ink-1);font-weight:700}
 .pin-name .pos-ico{vertical-align:-3px}
 
@@ -433,7 +433,7 @@ input[type=range]::-moz-range-thumb{
   padding:2px 6px;border-radius:6px;background:var(--w06);
   color:var(--text-dim);border:1px solid var(--w06);
 }
-.pchip .pos-ico{width:13px;height:13px}
+.pchip .pos-ico{width:14px;height:14px}
 .pchip.blue{color:var(--blue-soft);background:rgba(61,123,255,.14);border-color:rgba(61,123,255,.28)}
 .pchip.red{color:var(--red-soft);background:rgba(255,61,104,.13);border-color:rgba(255,61,104,.28)}
 
@@ -591,7 +591,7 @@ input[type=date]:focus,input[type=text]:focus,input[type=password]:focus{outline
 .hset .picks .hpick{display:inline-flex;align-items:center;gap:4px}
 .hset .picks .hpick img{width:17px;height:17px;border-radius:4px}
 .hset .picks .hpick b{display:inline-flex;align-items:center;gap:3px;color:var(--text-dim);font-weight:600}
-.hset .picks .hpick .pos-ico{width:13px;height:13px}
+.hset .picks .hpick .pos-ico{width:14px;height:14px}
 .hset .picks b{color:var(--text-dim);font-weight:600}
 .hset .res{text-align:right;font-weight:800;font-size:11.5px}
 .hset .res.blue{color:var(--blue-soft)} .hset .res.red{color:var(--red-soft)}
@@ -693,7 +693,7 @@ input[type=date]:focus,input[type=text]:focus,input[type=password]:focus{outline
 .scteam ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:3px}
 .scteam li{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-dim);min-width:0}
 .scteam li .p{flex:none;display:inline-flex;align-items:center;gap:3px;font-size:10.5px;color:var(--muted);min-width:34px}
-.scteam li .p .pos-ico{width:13px;height:13px}
+.scteam li .p .pos-ico{width:14px;height:14px}
 .scteam li b{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .scteam li .ch{margin-left:auto;flex:none;display:inline-flex;align-items:center;gap:4px;font-size:10.5px;color:var(--muted)}
 .scteam li .ch img{width:18px;height:18px;border-radius:4px}
@@ -840,7 +840,7 @@ input[type=date]:focus,input[type=text]:focus,input[type=password]:focus{outline
 .wait-chip{display:inline-flex;align-items:center;gap:4px;cursor:pointer;font-size:12px;font-weight:700;
   padding:5px 10px;border-radius:999px;border:1px solid var(--line-2);background:var(--w03);color:var(--muted);transition:.15s}
 .wait-chip:hover{color:var(--text);border-color:var(--edge-2)}
-.wait-chip .pos-ico{width:13px;height:13px}
+.wait-chip .pos-ico{width:14px;height:14px}
 .wait-chip.on{color:var(--gold);border-color:rgba(255,200,87,.5);background:rgba(255,200,87,.14)}
 
 /* ---------- 세트 마감 → 바로 MVP 투표 ---------- */
