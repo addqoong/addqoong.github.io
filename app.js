@@ -245,8 +245,7 @@
         candidate_nickname: r.candidate_nickname,
         votes: 1
       }));
-    },
-    async voteMvp(setId, nickname, token) {
+    },    async voteMvp(setId, nickname, token) {
       const rows = lsGet('mvp_votes', []);
       const i = rows.findIndex(r => r.set_id === setId && r.voter_token === token);
       const row = {
@@ -256,6 +255,30 @@
       if (i >= 0) rows[i] = row; else rows.push(row);
       lsSet('mvp_votes', rows);
       return nickname;
+    },
+    /* 소속 목록 (로컬 모드) */
+    async listAffiliations() {
+      return lsGet('affiliations', ['석화고', 'Newplay']).slice();
+    },
+    async addAffiliation(_pass, name) {
+      const list = lsGet('affiliations', ['석화고', 'Newplay']).slice();
+      const n = String(name || '').trim();
+      if (!n) throw new Error('소속 이름을 입력하세요.');
+      if (list.some(a => norm(a) === norm(n))) throw new Error('이미 있는 소속입니다.');
+      list.push(n);
+      lsSet('affiliations', list);
+      return n;
+    },
+    async deleteAffiliation(_pass, name) {
+      const n = String(name || '').trim();
+      lsSet('affiliations', lsGet('affiliations', []).filter(a => a !== n));
+      const players = lsGet('players', []).map(p => {
+        const list = Array.isArray(p.affiliations) ? p.affiliations : [];
+        return list.indexOf(n) >= 0
+          ? Object.assign({}, p, { affiliations: list.filter(a => a !== n) })
+          : p;
+      });
+      lsSet('players', players);
     }
   };
 
@@ -335,6 +358,19 @@
       });
       if (res.error) throw res.error;
       return res.data;
+    },
+    async listAffiliations() {
+      const res = await sb.from('affiliations').select('name').order('name', { ascending: true });
+      if (res.error) throw res.error;
+      return (res.data || []).map(r => r.name);
+    },
+    async addAffiliation(pass, name) {
+      const res = await sb.rpc('add_affiliation', { p_passcode: pass, p_name: name });
+      if (res.error) throw res.error;
+    },
+    async deleteAffiliation(pass, name) {
+      const res = await sb.rpc('delete_affiliation', { p_passcode: pass, p_name: name });
+      if (res.error) throw res.error;
     }
   };
 
@@ -362,6 +398,10 @@
     voteError: '',
     mvpCounts: new Map(),
     mvpMatchId: null,
+    affiliations: [],
+    affError: false,
+    playerAff: '',
+    poolAff: '',
     myVotes: (function () {
       const v = lsGet('myVotes', {});
       return (v && typeof v === 'object' && !Array.isArray(v)) ? v : {};
@@ -567,6 +607,31 @@
     state.mvpCounts = computeMvpCounts();
   }
 
+  async function loadAffiliations() {
+    try {
+      const list = await api.listAffiliations();
+      state.affiliations = (list || []).filter(Boolean);
+      state.affError = false;
+    } catch (e) {
+      console.warn('소속 목록을 불러오지 못했습니다.', e);
+      state.affiliations = ['석화고', 'Newplay'];
+      state.affError = true;
+    }
+    if (state.playerAff && state.affiliations.indexOf(state.playerAff) < 0) state.playerAff = '';
+    if (state.poolAff && state.affiliations.indexOf(state.poolAff) < 0) state.poolAff = '';
+  }
+
+  /** 선수의 소속 배열 */
+  function affOf(p) {
+    if (!p) return [];
+    const v = p.affiliations;
+    if (Array.isArray(v)) return v.filter(Boolean);
+    if (typeof v === 'string' && v) return [v];
+    return [];
+  }
+
+  const MAX_AFF_PER_PLAYER = 5;
+
   /** 이 경기에 나온 10명 (닉네임 기준 중복 제거) */
   function mvpCandidates(match) {
     const out = [];
@@ -710,7 +775,7 @@
 
     const warn = state.voteError
       ? '<div class="banner"><span>\u26a0\ufe0f</span><div><b>MVP 투표가 아직 서버에 없습니다.</b><br>' +
-        'Supabase 대시보드 → SQL Editor 에서 <code>patch-2026-12-11-mvp.sql</code> 내용을 붙여넣고 RUN 하면 이 화면에서 바로 투표할 수 있습니다.</div></div>'
+        'Supabase 대시보드 → SQL Editor 에서 <code>patch-2026-12-11.sql</code> 내용을 붙여넣고 RUN 하면 이 화면에서 바로 투표할 수 있습니다.</div></div>'
       : '';
 
     if (!matches.length) {
@@ -785,9 +850,39 @@
   /* ---------------------------------------------------------
      8. 렌더 — 밸런싱
      --------------------------------------------------------- */
+  function poolPlayers() {
+    const aff = state.poolAff;
+    if (!aff) return state.players.slice();
+    return state.players.filter(p => affOf(p).indexOf(aff) >= 0);
+  }
+
+  function renderPoolAff() {
+    const el = $('#poolAff');
+    if (!el) return;
+    const cur = state.poolAff || '';
+    let html = '<span class="aff-filter-label">소속</span>' +
+      '<button type="button" class="aff-chip-btn' + (!cur ? ' on' : '') + '" data-action="pool-aff" data-name="">전체' +
+      '<small>' + state.players.length + '</small></button>' +
+      state.affiliations.map(a =>
+        '<button type="button" class="aff-chip-btn' + (cur === a ? ' on' : '') + '" data-action="pool-aff" data-name="' + esc(a) + '">' +
+        esc(a) + '<small>' + state.players.filter(p => affOf(p).indexOf(a) >= 0).length + '</small></button>'
+      ).join('');
+    if (!state.affiliations.length) html += '<span class="aff-filter-empty">아직 소속이 없습니다</span>';
+    el.innerHTML = html;
+  }
+
+  function setPoolAff(name) {
+    state.poolAff = name || '';
+    const allowed = {};
+    poolPlayers().forEach(p => { allowed[p.id] = true; });
+    Array.from(state.selected).forEach(id => { if (!allowed[id]) state.selected.delete(id); });
+    state.results = null;
+    renderBalance();
+  }
+
   function renderPool() {
     const pool = $('#pool');
-    const players = state.players.slice().sort((a, b) =>
+    const players = poolPlayers().sort((a, b) =>
       playerScore(b, state.weight) - playerScore(a, state.weight));
 
     if (!state.players.length) {
@@ -801,6 +896,17 @@
         (USE_REMOTE ? '' : '<button class="btn primary small" data-action="demo">예시 데이터 넣기</button>') +
         '<button class="btn ghost small" data-action="go-players">플레이어 탭으로</button>' +
         '</div></div>';
+      return;
+    }
+
+    if (!players.length) {
+      pool.innerHTML =
+        '<div class="empty" style="grid-column:1/-1">' +
+        '<div class="big">🔎</div>' +
+        '<h3>' + esc(state.poolAff) + ' 소속 선수가 없습니다</h3>' +
+        '<p>다른 소속을 고르거나 <b>전체</b>를 선택해 주세요.</p>' +
+        '<div class="row"><button class="btn ghost small" data-action="pool-aff" data-name="">전체 보기</button>' +
+        '<button class="btn ghost small" data-action="go-players">플레이어 탭으로</button></div></div>';
       return;
     }
 
@@ -832,7 +938,11 @@
     const btn = $('#runBalance');
     if (btn) btn.disabled = n !== 10;
     const meta = $('#poolMeta');
-    if (meta) meta.textContent = '등록 선수 ' + state.players.length + '명';
+    if (meta) {
+      meta.textContent = state.poolAff
+        ? state.poolAff + ' ' + poolPlayers().length + '명 / 전체 ' + state.players.length + '명'
+        : '등록 선수 ' + state.players.length + '명';
+    }
   }
 
   function statLine(p) {
@@ -888,6 +998,7 @@
   }
 
   function renderBalance() {
+    renderPoolAff();
     renderPool();
     updatePickCount();
     renderResults();
@@ -1201,7 +1312,15 @@
      --------------------------------------------------------- */
   function renderPlayers() {
     const root = $('#playersRoot');
-    const players = state.players.slice();
+    const affSel = $('#playerAff');
+    if (affSel) {
+      affSel.innerHTML = '<option value="">소속 전체</option>' +
+        state.affiliations.map(a => '<option value="' + esc(a) + '">' + esc(a) + '</option>').join('');
+      affSel.value = state.playerAff || '';
+    }
+
+    const affPanel = affPanelHtml();
+    const players = state.players.filter(p => !state.playerAff || affOf(p).indexOf(state.playerAff) >= 0);
     const sort = state.playerSort;
 
     players.sort((a, b) => {
@@ -1216,14 +1335,22 @@
       return playerScore(b, state.weight) - playerScore(a, state.weight);
     });
 
-    if (!players.length) {
-      root.innerHTML =
+    if (!state.players.length) {
+      root.innerHTML = affPanel +
         '<div class="empty"><div class="big">👥</div><h3>등록된 선수가 없습니다</h3>' +
         '<p>선수 닉네임과 티어, 포지션을 등록하면 밸런싱과 전적 집계가 시작됩니다.</p>' +
         '<div class="row">' +
         '<button class="btn primary small" data-action="add-player">＋ 선수 추가</button>' +
         (USE_REMOTE ? '' : '<button class="btn ghost small" data-action="demo">예시 데이터 넣기</button>') +
         '</div></div>';
+      return;
+    }
+
+    if (!players.length) {
+      root.innerHTML = affPanel +
+        '<div class="empty"><div class="big">🔎</div><h3>' + esc(state.playerAff) + ' 소속 선수가 없습니다</h3>' +
+        '<p>다른 소속을 고르거나 <b>소속 전체</b>를 선택해 주세요.</p>' +
+        '<div class="row"><button class="btn ghost small" data-action="player-aff" data-name="">전체 보기</button></div></div>';
       return;
     }
 
@@ -1238,7 +1365,8 @@
         ? st.recent.map(c => champChip(c)).join('')
         : '<span style="font-size:11.5px;color:#4a5b7d">—</span>';
       return '<div class="tr">' +
-        '<div class="nick"><span class="av">' + esc((p.nickname || '?').slice(0, 1)) + '</span><span>' + esc(p.nickname) + '</span></div>' +
+        '<div class="nick"><span class="av">' + esc((p.nickname || '?').slice(0, 1)) + '</span><span>' + esc(p.nickname) + '</span>' +
+        affOf(p).map(a => '<span class="aff">' + esc(a) + '</span>').join('') + '</div>' +
         '<div class="cell tier ' + tierClass(p.peak_tier) + '" data-label="최고">' + esc(tierLabel(p.peak_tier, p.peak_div)) + '</div>' +
         '<div class="cell tier ' + tierClass(p.current_tier) + '" data-label="현재">' + esc(tierLabel(p.current_tier, p.current_div)) + '</div>' +
         '<div class="cell pos" data-label="포지션">' + esc(POS_KO[p.main_pos] || '-') + (p.sub_pos ? ' / ' + esc(POS_KO[p.sub_pos]) : '') + '</div>' +
@@ -1253,8 +1381,34 @@
         '</div>';
     }).join('');
 
-    root.innerHTML = '<div class="table">' + head + rows + '</div>' +
-      '<p class="hint-text" style="margin-top:15px">누구나 <b>선수를 추가</b>할 수 있습니다. 선수 <b>수정·삭제</b>와 경기 <b>저장·삭제</b>는 🔓 관리자 모드에서만 가능합니다.</p>';
+    root.innerHTML = affPanel + '<div class="table">' + head + rows + '</div>' +
+      '<p class="hint-text" style="margin-top:15px">누구나 <b>선수를 추가</b>할 수 있습니다. 선수 <b>수정·삭제</b>와 경기 <b>저장·삭제</b>, <b>소속 관리</b>는 🔓 관리자 모드에서만 가능합니다.</p>';
+  }
+
+  function affChipsInner(selected) {
+    const sel = selected || [];
+    return state.affiliations.map(a =>
+      '<button type="button" class="aff-chip-btn' + (sel.indexOf(a) >= 0 ? ' on' : '') + '" data-aff="' + esc(a) + '">' +
+      (sel.indexOf(a) >= 0 ? '✓ ' : '') + esc(a) + '</button>'
+    ).join('');
+  }
+
+  function affPanelHtml() {
+    const chips = state.affiliations.length
+      ? state.affiliations.map(a =>
+          '<span class="aff-chip">' + esc(a) +
+          '<button type="button" class="aff-x" data-action="aff-del" data-name="' + esc(a) + '" aria-label="' + esc(a) + ' 소속 삭제">✕</button></span>'
+        ).join('')
+      : '<span class="aff-chip none">아직 없음</span>';
+    return '<div class="aff-panel admin-block">' +
+      '<div class="aff-panel-head">소속 관리<span>선수 추가·수정에서 고를 수 있는 소속입니다. 한 선수가 여러 소속을 가질 수 있습니다.</span></div>' +
+      '<div class="aff-panel-row">' +
+      '<input id="affInput" type="text" placeholder="새 소속 이름 (예: 석화고)" maxlength="20" aria-label="새 소속 이름">' +
+      '<button type="button" class="btn primary small" data-action="aff-add">＋ 소속 추가</button>' +
+      '</div>' +
+      '<div class="chip-row aff-chiplist">' + chips + '</div>' +
+      (state.affError ? '<p class="hint-text">소속 목록을 서버에서 불러오지 못했습니다. SQL 패치를 실행하면 저장됩니다.</p>' : '') +
+      '</div>';
   }
 
   function renderAll() {
@@ -1483,7 +1637,7 @@
       state.players = state.players || [];
       state.matches = state.matches || [];
     }
-    await loadVotes();
+    await Promise.all([loadVotes(), loadAffiliations()]);
     state.loading = false;
     renderAll();
   }
@@ -1716,6 +1870,11 @@
         '<div class="field"><label for="fMain">주 포지션</label>' + posSelect('fMain', p.main_pos || 'MID') + '</div>' +
         '<div class="field"><label for="fSub">부 포지션</label>' + posSelect('fSub', p.sub_pos || '', true) + '</div>' +
         '</div>' +
+        '<div class="field"><label>소속 <span class="hint-inline">(여러 개 선택 가능)</span></label>' +
+        (state.affiliations.length
+          ? '<div class="aff-chips" id="affChips">' + affChipsInner(Array.isArray(p.affiliations) ? p.affiliations : []) + '</div>'
+          : '<p class="hint-text">등록된 소속이 없습니다. 관리자 모드 → 플레이어 탭에서 소속을 추가할 수 있습니다.</p>') +
+        '</div>' +
         '<p class="hint-text">마스터 이상은 세부 단계가 없습니다. (선택 값은 무시됩니다)</p>' +
         (isEdit
           ? '<p class="hint-text">선수 수정은 관리자만 할 수 있습니다.</p>'
@@ -1735,6 +1894,23 @@
     };
     ['fPeakTier', 'fCurTier'].forEach(id => $('#' + id).addEventListener('change', syncDiv));
     syncDiv();
+
+    /* 소속 칩 선택 */
+    const selAff = new Set(Array.isArray(p.affiliations) ? p.affiliations : []);
+    const chipsBox = $('#affChips');
+    if (chipsBox) {
+      chipsBox.addEventListener('click', e => {
+        const b = e.target.closest('[data-aff]');
+        if (!b) return;
+        const name = b.dataset.aff;
+        if (selAff.has(name)) selAff.delete(name);
+        else if (selAff.size >= MAX_AFF_PER_PLAYER) {
+          toast('소속은 ' + MAX_AFF_PER_PLAYER + '개까지 고를 수 있습니다.', 'err');
+          return;
+        } else selAff.add(name);
+        chipsBox.innerHTML = affChipsInner(Array.from(selAff));
+      });
+    }
 
     $('#fSave').addEventListener('click', async () => {
       const nickname = $('#fNick').value.trim();
@@ -1756,7 +1932,8 @@
         current_tier: curTier,
         current_div: DIVISIONAL.has(curTier) ? Number($('#fCurDiv').value) : null,
         main_pos: main,
-        sub_pos: sub || null
+        sub_pos: sub || null,
+        affiliations: Array.from(selAff)
       };
       if (isEdit) {
         row.id = p.id;
@@ -1777,6 +1954,46 @@
         err.textContent = errMsg(e);
       }
     });
+  }
+
+  /* ------- 소속 관리 ------- */
+  async function addAffiliation() {
+    const input = $('#affInput');
+    const name = (input ? input.value : '').trim();
+    if (!name) { toast('소속 이름을 입력하세요.', 'err'); return; }
+    if (name.length > 20) { toast('소속 이름은 20자까지 가능합니다.', 'err'); return; }
+    if (state.affiliations.some(a => norm(a) === norm(name))) {
+      toast('이미 있는 소속입니다.', 'err');
+      return;
+    }
+    try {
+      await api.addAffiliation(state.passcode, name);
+      if (input) input.value = '';
+      await loadAffiliations();
+      renderPlayers();
+      renderBalance();
+      toast('소속을 추가했습니다.', 'ok');
+    } catch (e) {
+      console.error(e);
+      toast('소속 추가 실패: ' + errMsg(e), 'err');
+    }
+  }
+
+  async function deleteAffiliation(name) {
+    if (!name) return;
+    const ok = await confirmDialog({
+      title: '소속 삭제', danger: true, okText: '삭제',
+      message: '<b>' + esc(name) + '</b> 소속을 목록에서 지웁니다.<br>이 소속을 가진 선수는 그 소속만 빠지고, 선수는 그대로 남습니다. 계속할까요?'
+    });
+    if (!ok) return;
+    try {
+      await api.deleteAffiliation(state.passcode, name);
+      await loadData();
+      toast('소속을 삭제했습니다.', 'ok');
+    } catch (e) {
+      console.error(e);
+      toast('소속 삭제 실패: ' + errMsg(e), 'err');
+    }
   }
 
   async function deletePlayer(id) {
@@ -1885,6 +2102,10 @@
       }
       case 'del-player': deletePlayer(el.dataset.id); break;
       case 'del-match': deleteMatch(el.dataset.id); break;
+      case 'pool-aff': setPoolAff(el.dataset.name); break;
+      case 'player-aff': state.playerAff = el.dataset.name || ''; renderPlayers(); break;
+      case 'aff-add': addAffiliation(); break;
+      case 'aff-del': deleteAffiliation(el.dataset.name); break;
       case 'demo': seedDemo(); break;
       default: break;
     }
@@ -1895,6 +2116,7 @@
 
     document.addEventListener('keydown', e => {
       if (e.key === 'Escape' && !$('#modalRoot').hidden) { closeModal(); }
+      if (e.key === 'Enter' && e.target && e.target.id === 'affInput') { e.preventDefault(); addAffiliation(); }
     });
 
     const clear = $('#clearPick');
@@ -1906,8 +2128,11 @@
 
     const fill = $('#fillPick');
     if (fill) fill.addEventListener('click', () => {
-      const sorted = state.players.slice().sort((a, b) => playerScore(b, state.weight) - playerScore(a, state.weight));
-      if (sorted.length < 10) { toast('선수가 10명 미만입니다.', 'err'); return; }
+      const sorted = poolPlayers().sort((a, b) => playerScore(b, state.weight) - playerScore(a, state.weight));
+      if (sorted.length < 10) {
+        toast((state.poolAff ? state.poolAff + ' 소속 ' : '') + '선수가 10명 미만입니다.', 'err');
+        return;
+      }
       state.selected = new Set(sorted.slice(0, 10).map(p => p.id));
       state.results = null;
       renderBalance();
@@ -1929,6 +2154,9 @@
 
     const sort = $('#playerSort');
     if (sort) sort.addEventListener('change', () => { state.playerSort = sort.value; renderPlayers(); });
+
+    const affFilter = $('#playerAff');
+    if (affFilter) affFilter.addEventListener('change', () => { state.playerAff = affFilter.value; renderPlayers(); });
 
     const addP = $('#addPlayer');
     if (addP) addP.addEventListener('click', () => openPlayerForm(null));

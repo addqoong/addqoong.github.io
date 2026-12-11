@@ -4,6 +4,7 @@
 --  (여러 번 실행해도 안전하도록 작성했습니다.)
 --
 --  구조
+--   · affiliations : 선수 소속 (석화고 · Newplay …)
 --   · players      : 내전 풀 선수
 --   · matches      : 경기 1건 (팀 스냅샷 + 스코어)
 --   · match_sets   : 세트별 챔피언 픽 / 승리 팀
@@ -21,9 +22,18 @@ create extension if not exists pgcrypto with schema extensions;
 -- ------------------------------------------------------------
 -- 1. 테이블
 -- ------------------------------------------------------------
+create table if not exists public.affiliations (
+  name       text primary key,
+  created_at timestamptz not null default now()
+);
+
+insert into public.affiliations (name) values ('석화고'), ('Newplay')
+  on conflict (name) do nothing;
+
 create table if not exists public.players (
   id           uuid primary key default gen_random_uuid(),
   nickname     text not null,
+  affiliations text[] not null default '{}'::text[],
   peak_tier    text not null default 'SILVER'
                check (peak_tier in ('IRON','BRONZE','SILVER','GOLD','PLATINUM','EMERALD','DIAMOND','MASTER','GRANDMASTER','CHALLENGER')),
   peak_div     int  check (peak_div between 1 and 4),
@@ -38,6 +48,9 @@ create table if not exists public.players (
 );
 
 create unique index if not exists players_nickname_lower_key on public.players (lower(nickname));
+
+-- 기존 DB에 소속 칼럼이 없을 때만 추가합니다.
+alter table public.players add column if not exists affiliations text[] not null default '{}'::text[];
 
 create table if not exists public.matches (
   id         uuid primary key default gen_random_uuid(),
@@ -86,25 +99,28 @@ create table if not exists public.app_settings (
 -- 2. RLS — 읽기는 공개, 쓰기는 함수로만
 -- ------------------------------------------------------------
 alter table public.players      enable row level security;
+alter table public.affiliations enable row level security;
 alter table public.matches      enable row level security;
 alter table public.match_sets   enable row level security;
 alter table public.mvp_votes    enable row level security;
 alter table public.app_settings enable row level security;
 
-drop policy if exists "players public read"    on public.players;
-drop policy if exists "matches public read"    on public.matches;
-drop policy if exists "match_sets public read" on public.match_sets;
-drop policy if exists "mvp_votes public read"  on public.mvp_votes;
+drop policy if exists "players public read"       on public.players;
+drop policy if exists "affiliations public read" on public.affiliations;
+drop policy if exists "matches public read"       on public.matches;
+drop policy if exists "match_sets public read"    on public.match_sets;
+drop policy if exists "mvp_votes public read"     on public.mvp_votes;
 
-create policy "players public read"    on public.players      for select to anon, authenticated using (true);
-create policy "matches public read"    on public.matches      for select to anon, authenticated using (true);
-create policy "match_sets public read" on public.match_sets   for select to anon, authenticated using (true);
-create policy "mvp_votes public read"  on public.mvp_votes    for select to anon, authenticated using (true);
+create policy "players public read"       on public.players      for select to anon, authenticated using (true);
+create policy "affiliations public read" on public.affiliations for select to anon, authenticated using (true);
+create policy "matches public read"       on public.matches      for select to anon, authenticated using (true);
+create policy "match_sets public read"    on public.match_sets   for select to anon, authenticated using (true);
+create policy "mvp_votes public read"     on public.mvp_votes    for select to anon, authenticated using (true);
 
 -- app_settings(암호 해시)는 정책을 만들지 않습니다 → anon 조회 차단.
 -- 테이블 권한도 회수해 둡니다.
 revoke all on public.app_settings from anon, authenticated;
-grant select on public.players, public.matches, public.match_sets to anon, authenticated;
+grant select on public.players, public.affiliations, public.matches, public.match_sets to anon, authenticated;
 
 -- mvp_votes: 투표자 토큰(voter_token)은 API로 못 읽게 컬럼 단위로만 공개합니다.
 -- (토큰을 알면 남의 표를 바꿀 수 있으니 절대 노출하면 안 됩니다.)
@@ -223,6 +239,7 @@ declare
   v_row  public.players;
   v_id   uuid;
   v_nick text := nullif(trim(coalesce(p_player->>'nickname', '')), '');
+  v_affils text[] := '{}'::text[];
 begin
   if not public._check_admin(p_passcode) then
     raise exception '관리자 암호가 올바르지 않습니다.' using errcode = '42501';
@@ -231,10 +248,25 @@ begin
     raise exception '닉네임을 입력하세요.';
   end if;
 
+  -- 소속: 등록된 소속만, 중복 제거, 최대 5개
+  if jsonb_typeof(coalesce(p_player->'affiliations', 'null'::jsonb)) = 'array' then
+    select coalesce(array_agg(s.nm order by s.nm), '{}'::text[])
+      into v_affils
+      from (
+        select distinct btrim(e) as nm
+          from jsonb_array_elements_text(p_player->'affiliations') e
+         where btrim(e) <> ''
+           and exists (select 1 from public.affiliations a where a.name = btrim(e))
+      ) s;
+  end if;
+  if coalesce(array_length(v_affils, 1), 0) > 5 then
+    raise exception '소속은 5개까지 선택할 수 있습니다.';
+  end if;
+
   v_id := nullif(p_player->>'id', '')::uuid;
 
   if v_id is null then
-    insert into public.players (nickname, peak_tier, peak_div, current_tier, current_div, main_pos, sub_pos)
+    insert into public.players (nickname, peak_tier, peak_div, current_tier, current_div, main_pos, sub_pos, affiliations)
     values (
       v_nick,
       coalesce(p_player->>'peak_tier', 'SILVER'),
@@ -242,7 +274,8 @@ begin
       coalesce(p_player->>'current_tier', 'SILVER'),
       nullif(p_player->>'current_div', '')::int,
       coalesce(p_player->>'main_pos', 'MID'),
-      nullif(p_player->>'sub_pos', '')
+      nullif(p_player->>'sub_pos', ''),
+      v_affils
     )
     returning * into v_row;
   else
@@ -254,6 +287,7 @@ begin
       current_div  = case when p_player ? 'current_div' then nullif(p_player->>'current_div','')::int else current_div end,
       main_pos     = coalesce(p_player->>'main_pos', main_pos),
       sub_pos      = case when p_player ? 'sub_pos' then nullif(p_player->>'sub_pos','') else sub_pos end,
+      affiliations = case when p_player ? 'affiliations' then v_affils else affiliations end,
       updated_at   = now()
     where id = v_id
     returning * into v_row;
@@ -300,6 +334,7 @@ declare
   v_cur      text := upper(nullif(trim(coalesce(p_player->>'current_tier', '')), ''));
   v_main     text := upper(nullif(trim(coalesce(p_player->>'main_pos', '')), ''));
   v_sub      text := upper(nullif(trim(coalesce(p_player->>'sub_pos', '')), ''));
+  v_affils   text[] := '{}'::text[];
   v_peak_div int  := nullif(regexp_replace(coalesce(p_player->>'peak_div', ''), '\D', '', 'g'), '')::int;
   v_cur_div  int  := nullif(regexp_replace(coalesce(p_player->>'current_div', ''), '\D', '', 'g'), '')::int;
 begin
@@ -333,7 +368,22 @@ begin
     raise exception '부 포지션은 주 포지션과 달라야 합니다.';
   end if;
 
-  insert into public.players (nickname, peak_tier, peak_div, current_tier, current_div, main_pos, sub_pos)
+  -- 소속: 등록된 소속만, 중복 제거, 최대 5개
+  if jsonb_typeof(coalesce(p_player->'affiliations', 'null'::jsonb)) = 'array' then
+    select coalesce(array_agg(s.nm order by s.nm), '{}'::text[])
+      into v_affils
+      from (
+        select distinct btrim(e) as nm
+          from jsonb_array_elements_text(p_player->'affiliations') e
+         where btrim(e) <> ''
+           and exists (select 1 from public.affiliations a where a.name = btrim(e))
+      ) s;
+  end if;
+  if coalesce(array_length(v_affils, 1), 0) > 5 then
+    raise exception '소속은 5개까지 선택할 수 있습니다.';
+  end if;
+
+  insert into public.players (nickname, peak_tier, peak_div, current_tier, current_div, main_pos, sub_pos, affiliations)
   values (
     v_nick,
     v_peak,
@@ -343,7 +393,8 @@ begin
     case when v_cur in ('MASTER','GRANDMASTER','CHALLENGER') then null
          else least(4, greatest(1, coalesce(v_cur_div, 4))) end,
     v_main,
-    v_sub
+    v_sub,
+    v_affils
   )
   returning * into v_row;
 
@@ -351,6 +402,64 @@ begin
 exception
   when unique_violation then
     raise exception '이미 같은 닉네임의 선수가 있습니다.';
+end;
+$$;
+
+-- 소속 관리 (관리자 전용)
+create or replace function public.add_affiliation(p_passcode text, p_name text)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_name text := nullif(regexp_replace(trim(coalesce(p_name, '')), '\s+', ' ', 'g'), '');
+begin
+  if not public._check_admin(p_passcode) then
+    raise exception '관리자 암호가 올바르지 않습니다.' using errcode = '42501';
+  end if;
+  if v_name is null then
+    raise exception '소속 이름을 입력하세요.';
+  end if;
+  if length(v_name) > 20 then
+    raise exception '소속 이름은 20자까지 입력할 수 있습니다.';
+  end if;
+  if exists (select 1 from public.affiliations where lower(name) = lower(v_name)) then
+    raise exception '이미 있는 소속입니다.';
+  end if;
+
+  insert into public.affiliations (name) values (v_name);
+end;
+$$;
+
+create or replace function public.delete_affiliation(p_passcode text, p_name text)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_name text := nullif(trim(coalesce(p_name, '')), '');
+  v_real text;
+begin
+  if not public._check_admin(p_passcode) then
+    raise exception '관리자 암호가 올바르지 않습니다.' using errcode = '42501';
+  end if;
+  if v_name is null then
+    raise exception '삭제할 소속을 지정하세요.';
+  end if;
+
+  select name into v_real from public.affiliations where lower(name) = lower(v_name);
+  if v_real is null then
+    raise exception '해당 소속을 찾을 수 없습니다.';
+  end if;
+
+  -- 이 소속을 가진 선수에서는 소속만 빼고, 선수는 그대로 둡니다.
+  update public.players
+     set affiliations = array_remove(affiliations, v_real), updated_at = now()
+   where affiliations @> array[v_real];
+
+  delete from public.affiliations where name = v_real;
 end;
 $$;
 
@@ -507,6 +616,9 @@ grant execute on function public.delete_match(text, uuid)         to anon, authe
 grant execute on function public.add_player_public(jsonb)              to anon, authenticated;
 grant execute on function public.vote_set_mvp(uuid, text, text)        to anon, authenticated;
 grant execute on function public.list_mvp_tally()                      to anon, authenticated;
+-- 소속 관리: 관리자 암호 확인 후 실행
+grant execute on function public.add_affiliation(text, text)          to anon, authenticated;
+grant execute on function public.delete_affiliation(text, text)       to anon, authenticated;
 
 -- 내부 헬퍼와 '암호 설정' 함수는 API로 노출하지 않습니다. (SQL Editor에서만 실행)
 -- 기존 암호가 없는 틈에 남이 암호를 선점하는 것을 막습니다.
