@@ -45,6 +45,7 @@ create table if not exists public.players (
   main_pos     text not null default 'MID'
                check (main_pos in ('TOP','JUNGLE','MID','ADC','SUPPORT')),
   sub_pos      text check (sub_pos in ('TOP','JUNGLE','MID','ADC','SUPPORT')),
+  sub_positions text[] not null default '{}'::text[],   -- 부 포지션 (최대 4, 주 포지션 제외)
   created_at   timestamptz not null default now(),
   updated_at   timestamptz not null default now()
 );
@@ -56,6 +57,9 @@ alter table public.players add column if not exists affiliations text[] not null
 
 -- 기존 DB에 롤 닉네임(초대용) 칼럼이 없을 때만 추가합니다.
 alter table public.players add column if not exists riot_id text;
+
+-- 기존 DB에 부 포지션 배열 칼럼이 없을 때만 추가합니다.
+alter table public.players add column if not exists sub_positions text[] not null default '{}'::text[];
 
 create table if not exists public.matches (
   id         uuid primary key default gen_random_uuid(),
@@ -340,11 +344,16 @@ security definer
 set search_path = public, extensions
 as $$
 declare
-  v_row  public.players;
-  v_id   uuid;
-  v_nick text := nullif(trim(coalesce(p_player->>'nickname', '')), '');
-  v_riot text := nullif(trim(coalesce(p_player->>'riot_id', '')), '');
-  v_affils text[] := '{}'::text[];
+  v_row      public.players;
+  v_id       uuid;
+  v_nick     text := nullif(trim(coalesce(p_player->>'nickname', '')), '');
+  v_riot     text := nullif(trim(coalesce(p_player->>'riot_id', '')), '');
+  v_pos      text[] := array['TOP','JUNGLE','MID','ADC','SUPPORT'];
+  v_main     text;
+  v_subs     text[] := '{}'::text[];
+  v_subs_set boolean := false;
+  v_one      text;
+  v_affils   text[] := '{}'::text[];
 begin
   if not public._check_admin(p_passcode) then
     raise exception '관리자 암호가 올바르지 않습니다.' using errcode = '42501';
@@ -354,6 +363,47 @@ begin
   end if;
   if length(v_riot) > 40 then
     raise exception '롤 닉네임은 40자까지 입력할 수 있습니다.';
+  end if;
+
+  v_id := nullif(p_player->>'id', '')::uuid;
+
+  -- 주 포지션 — 값을 안 보내면 기존 값을 그대로 둡니다.
+  v_main := upper(nullif(trim(coalesce(p_player->>'main_pos', '')), ''));
+  if v_main is null and v_id is not null then
+    select main_pos into v_main from public.players where id = v_id;
+  end if;
+  v_main := coalesce(v_main, 'MID');
+  if not (v_main = any(v_pos)) then
+    raise exception '주 포지션 값이 올바르지 않습니다.';
+  end if;
+
+  -- 부 포지션 — 배열(최대 4개, 주 포지션 제외) 우선, 없으면 예전 단일 값(sub_pos)
+  if jsonb_typeof(coalesce(p_player->'sub_positions', 'null'::jsonb)) = 'array' then
+    v_subs_set := true;
+    for v_one in select upper(btrim(e)) from jsonb_array_elements_text(p_player->'sub_positions') e loop
+      if v_one = '' or v_one = v_main or v_one = any(v_subs) then
+        continue;
+      end if;
+      if not (v_one = any(v_pos)) then
+        raise exception '부 포지션 값이 올바르지 않습니다.';
+      end if;
+      v_subs := v_subs || v_one;
+    end loop;
+    if coalesce(array_length(v_subs, 1), 0) > 4 then
+      raise exception '부 포지션은 4개까지 선택할 수 있습니다.';
+    end if;
+  elsif p_player ? 'sub_pos' then
+    v_subs_set := true;
+    v_one := upper(nullif(trim(coalesce(p_player->>'sub_pos', '')), ''));
+    if v_one is not null then
+      if not (v_one = any(v_pos)) then
+        raise exception '부 포지션 값이 올바르지 않습니다.';
+      end if;
+      if v_one = v_main then
+        raise exception '부 포지션은 주 포지션과 달라야 합니다.';
+      end if;
+      v_subs := array[v_one];
+    end if;
   end if;
 
   -- 소속: 등록된 소속만, 중복 제거, 최대 5개
@@ -371,10 +421,8 @@ begin
     raise exception '소속은 5개까지 선택할 수 있습니다.';
   end if;
 
-  v_id := nullif(p_player->>'id', '')::uuid;
-
   if v_id is null then
-    insert into public.players (nickname, riot_id, peak_tier, peak_div, current_tier, current_div, main_pos, sub_pos, affiliations)
+    insert into public.players (nickname, riot_id, peak_tier, peak_div, current_tier, current_div, main_pos, sub_pos, sub_positions, affiliations)
     values (
       v_nick,
       v_riot,
@@ -382,23 +430,25 @@ begin
       nullif(p_player->>'peak_div', '')::int,
       coalesce(p_player->>'current_tier', 'SILVER'),
       nullif(p_player->>'current_div', '')::int,
-      coalesce(p_player->>'main_pos', 'MID'),
-      nullif(p_player->>'sub_pos', ''),
+      v_main,
+      nullif(v_subs[1], ''),
+      v_subs,
       v_affils
     )
     returning * into v_row;
   else
     update public.players set
-      nickname     = v_nick,
-      riot_id      = case when p_player ? 'riot_id' then v_riot else riot_id end,
-      peak_tier    = coalesce(p_player->>'peak_tier', peak_tier),
-      peak_div     = case when p_player ? 'peak_div' then nullif(p_player->>'peak_div','')::int else peak_div end,
-      current_tier = coalesce(p_player->>'current_tier', current_tier),
-      current_div  = case when p_player ? 'current_div' then nullif(p_player->>'current_div','')::int else current_div end,
-      main_pos     = coalesce(p_player->>'main_pos', main_pos),
-      sub_pos      = case when p_player ? 'sub_pos' then nullif(p_player->>'sub_pos','') else sub_pos end,
-      affiliations = case when p_player ? 'affiliations' then v_affils else affiliations end,
-      updated_at   = now()
+      nickname      = v_nick,
+      riot_id       = case when p_player ? 'riot_id' then v_riot else riot_id end,
+      peak_tier     = coalesce(p_player->>'peak_tier', peak_tier),
+      peak_div      = case when p_player ? 'peak_div' then nullif(p_player->>'peak_div','')::int else peak_div end,
+      current_tier  = coalesce(p_player->>'current_tier', current_tier),
+      current_div   = case when p_player ? 'current_div' then nullif(p_player->>'current_div','')::int else current_div end,
+      main_pos      = v_main,
+      sub_pos       = case when v_subs_set then nullif(v_subs[1], '') else sub_pos end,
+      sub_positions = case when v_subs_set then v_subs else sub_positions end,
+      affiliations  = case when p_player ? 'affiliations' then v_affils else affiliations end,
+      updated_at    = now()
     where id = v_id
     returning * into v_row;
 
@@ -445,6 +495,8 @@ declare
   v_cur      text := upper(nullif(trim(coalesce(p_player->>'current_tier', '')), ''));
   v_main     text := upper(nullif(trim(coalesce(p_player->>'main_pos', '')), ''));
   v_sub      text := upper(nullif(trim(coalesce(p_player->>'sub_pos', '')), ''));
+  v_subs     text[] := '{}'::text[];
+  v_one      text;
   v_affils   text[] := '{}'::text[];
   v_peak_div int  := nullif(regexp_replace(coalesce(p_player->>'peak_div', ''), '\D', '', 'g'), '')::int;
   v_cur_div  int  := nullif(regexp_replace(coalesce(p_player->>'current_div', ''), '\D', '', 'g'), '')::int;
@@ -482,6 +534,24 @@ begin
     raise exception '부 포지션은 주 포지션과 달라야 합니다.';
   end if;
 
+  -- 부 포지션 — 배열(최대 4개, 주 포지션 제외) 우선, 없으면 예전 단일 값(sub_pos)
+  if jsonb_typeof(coalesce(p_player->'sub_positions', 'null'::jsonb)) = 'array' then
+    for v_one in select upper(btrim(e)) from jsonb_array_elements_text(p_player->'sub_positions') e loop
+      if v_one = '' or v_one = v_main or v_one = any(v_subs) then
+        continue;
+      end if;
+      if not (v_one = any(v_pos)) then
+        raise exception '부 포지션 값이 올바르지 않습니다.';
+      end if;
+      v_subs := v_subs || v_one;
+    end loop;
+    if coalesce(array_length(v_subs, 1), 0) > 4 then
+      raise exception '부 포지션은 4개까지 선택할 수 있습니다.';
+    end if;
+  elsif v_sub is not null then
+    v_subs := array[v_sub];
+  end if;
+
   -- 소속: 등록된 소속만, 중복 제거, 최대 5개
   if jsonb_typeof(coalesce(p_player->'affiliations', 'null'::jsonb)) = 'array' then
     select coalesce(array_agg(s.nm order by s.nm), '{}'::text[])
@@ -497,7 +567,7 @@ begin
     raise exception '소속은 5개까지 선택할 수 있습니다.';
   end if;
 
-  insert into public.players (nickname, riot_id, peak_tier, peak_div, current_tier, current_div, main_pos, sub_pos, affiliations)
+  insert into public.players (nickname, riot_id, peak_tier, peak_div, current_tier, current_div, main_pos, sub_pos, sub_positions, affiliations)
   values (
     v_nick,
     v_riot,
@@ -508,7 +578,8 @@ begin
     case when v_cur in ('MASTER','GRANDMASTER','CHALLENGER') then null
          else least(4, greatest(1, coalesce(v_cur_div, 4))) end,
     v_main,
-    v_sub,
+    nullif(v_subs[1], ''),
+    v_subs,
     v_affils
   )
   returning * into v_row;

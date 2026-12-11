@@ -143,9 +143,17 @@
     const peak = tierPoints(p.peak_tier, p.peak_div);
     return cur * w + peak * (1 - w);
   }
+  /** 부 포지션 목록 — 최대 4개. 예전 단일 값(sub_pos)만 있으면 그것을 씁니다. */
+  function subsOf(p) {
+    const arr = Array.isArray(p && p.sub_positions)
+      ? p.sub_positions.filter(x => POS_KEYS.indexOf(x) >= 0)
+      : [];
+    if (arr.length) return arr.slice(0, 4);
+    return (p && p.sub_pos && POS_KEYS.indexOf(p.sub_pos) >= 0) ? [p.sub_pos] : [];
+  }
   function fitOf(p, pos) {
     if (p.main_pos === pos) return 'main';
-    if (p.sub_pos === pos) return 'sub';
+    if (subsOf(p).indexOf(pos) >= 0) return 'sub';
     return 'off';
   }
   function champImg(ko, cls) {
@@ -171,6 +179,17 @@
   }
   function posLabel(pos) {
     return posIcon(pos) + '<span>' + esc(POS_KO[pos] || pos || '') + '</span>';
+  }
+
+  /** 포지션 배지 — 주 포지션은 진한 채움, 부 포지션은 옅은 톤. (글자 라벨 없이 색으로만 구분) */
+  function posBadge(pos, isMain) {
+    if (!pos) return '';
+    return '<span class="pos-tag ' + (isMain ? 'pos-main' : 'pos-sub') + '">' + posLabel(pos) + '</span>';
+  }
+  function posBadgesHtml(p) {
+    return [posBadge(p && p.main_pos, true)]
+      .concat(subsOf(p).map(x => posBadge(x, false)))
+      .filter(Boolean).join('');
   }
 
   /* --- 라이트 / 다크 테마 --- */
@@ -1360,9 +1379,8 @@
         '<span class="nick">' + esc(p.nickname) + '</span>' +
         '<span class="meta">' +
         '<span class="tierline">' + tierPairHtml(p) + '</span>' +
-        '<span class="pos-tag">' + posLabel(p.main_pos) + '</span>' +
-        (p.sub_pos ? '<span class="pos-tag sub">' + posLabel(p.sub_pos) + '</span>' : '') +
-        '<span class="pos-tag sub">' + score.toFixed(1) + 'p</span>' +
+        posBadgesHtml(p) +
+        '<span class="pos-tag">' + score.toFixed(1) + 'p</span>' +
         (pin.team ? '<span class="pos-tag pin ' + pin.team + '">' + (pin.team === 'blue' ? '블루 고정' : '레드 고정') + '</span>' : '') +
         (pin.pos ? '<span class="pos-tag pin">' + posLabel(pin.pos) + ' 고정</span>' : '') +
         '</span></span>' +
@@ -2160,7 +2178,7 @@
           : '') + '</div>' +
         '<div class="cell tier ' + tierClass(p.peak_tier) + '" data-label="최고">' + esc(tierLabel(p.peak_tier, p.peak_div)) + '</div>' +
         '<div class="cell tier ' + tierClass(p.current_tier) + '" data-label="현재">' + esc(tierLabel(p.current_tier, p.current_div)) + '</div>' +
-        '<div class="cell pos" data-label="포지션">' + posLabel(p.main_pos) + (p.sub_pos ? '<span class="pos-sep">/</span>' + posLabel(p.sub_pos) : '') + '</div>' +
+        '<div class="cell pos" data-label="포지션">' + posBadgesHtml(p) + '</div>' +
         '<div class="cell wl" data-label="전적">' + (st.games ? st.w + '승 ' + st.l + '패' : '—') + '</div>' +
         '<div class="cell wr' + wrCls + '" data-label="승률">' + (st.rate == null ? '—' : st.rate + '%') + '</div>' +
         '<div class="cell mvpcount" data-label="MVP">' + (mvpCountOf(p) ? '<span class="crown">👑</span> ' + mvpCountOf(p) : '—') + '</div>' +
@@ -2186,6 +2204,17 @@
     return items.map(it =>
       '<button type="button" class="pos-chip' + (it.key === sel ? ' on' : '') + '" data-pos-pick="' + it.key + '">' +
       (it.key ? posIcon(it.key) : '') + '<span>' + esc(it.ko) + '</span></button>').join('');
+  }
+  /** 부 포지션 다중 선택 칩 — 주 포지션은 고를 수 없게 막습니다 */
+  function posChipsMultiInner(selected, exclude) {
+    const sel = selected || [];
+    return POSITIONS.map(p => {
+      const blocked = p.key === exclude;
+      const on = !blocked && sel.indexOf(p.key) >= 0;
+      return '<button type="button" class="pos-chip' + (on ? ' on' : '') + '"' +
+        ' data-sub-pick="' + p.key + '"' + (blocked ? ' disabled aria-disabled="true"' : '') +
+        ' aria-pressed="' + (on ? 'true' : 'false') + '">' + posIcon(p.key) + '<span>' + esc(p.ko) + '</span></button>';
+    }).join('');
   }
   function posChipsHtml(kind, selected, allowEmpty) {
     return '<div class="pos-chips" data-kind="' + kind + '">' + posChipsInner(selected, allowEmpty) + '</div>';
@@ -2781,7 +2810,9 @@
       '<div class="field"><label for="fCurTier">현재 티어</label><div class="fgrid" style="gap:6px">' + tierSelect('fCurTier', p.current_tier || 'SILVER') + divSelect('fCurDiv', p.current_div || 4) + '</div></div>' +
       '</div>' +
       '<div class="field"><label>주 포지션</label>' + posChipsHtml('main', p.main_pos || 'MID', false) + '</div>' +
-      '<div class="field"><label>부 포지션</label>' + posChipsHtml('sub', p.sub_pos || '', true) + '</div>' +
+      '<div class="field"><label>부 포지션 <span class="hint-inline">(최대 4개 · 여러 개 선택)</span></label>' +
+      '<div class="pos-chips multi" data-kind="sub">' + posChipsMultiInner(subsOf(p), p.main_pos || 'MID') + '</div>' +
+      '<p class="hint-text" style="margin-top:6px">2~4개까지 고를 수 있습니다. 주 포지션은 부 포지션에서 자동으로 빠집니다.</p></div>' +
       '<div class="field"><label>소속 <span class="hint-inline">(여러 개 선택 가능)</span></label>' +
       (state.affiliations.length
         ? '<div class="aff-chips" id="affChips">' + affChipsInner(Array.isArray(p.affiliations) ? p.affiliations : []) + '</div>'
@@ -2816,22 +2847,38 @@
     ['fPeakTier', 'fCurTier'].forEach(id => q('#' + id).addEventListener('change', syncDiv));
     syncDiv();
 
-    /* 포지션 칩 */
+    /* 포지션 칩 — 주 포지션 1개 / 부 포지션 최대 4개 (주 포지션 제외) */
     let mainSel = p.main_pos || 'MID';
-    let subSel = p.sub_pos || '';
-    const bindPosChips = (kind) => {
-      const box = q('.pos-chips[data-kind="' + kind + '"]');
-      if (!box) return;
-      box.addEventListener('click', e => {
+    let subSel = subsOf(p).filter(x => x !== mainSel);
+    const mainBox = q('.pos-chips[data-kind="main"]');
+    const subBox = q('.pos-chips[data-kind="sub"]');
+    const drawMain = () => { if (mainBox) mainBox.innerHTML = posChipsInner(mainSel, false); };
+    const drawSub = () => { if (subBox) subBox.innerHTML = posChipsMultiInner(subSel, mainSel); };
+    if (mainBox) {
+      mainBox.addEventListener('click', e => {
         const b = e.target.closest('[data-pos-pick]');
         if (!b) return;
-        if (kind === 'main') mainSel = b.dataset.posPick;
-        else subSel = b.dataset.posPick;
-        box.innerHTML = posChipsInner(kind === 'main' ? mainSel : subSel, kind === 'sub');
+        mainSel = b.dataset.posPick;
+        subSel = subSel.filter(x => x !== mainSel);
+        drawMain();
+        drawSub();
       });
-    };
-    bindPosChips('main');
-    bindPosChips('sub');
+    }
+    if (subBox) {
+      subBox.addEventListener('click', e => {
+        const b = e.target.closest('[data-sub-pick]');
+        if (!b || b.disabled) return;
+        const k = b.dataset.subPick;
+        if (k === mainSel) return;
+        const i = subSel.indexOf(k);
+        if (i >= 0) subSel.splice(i, 1);
+        else if (subSel.length >= 4) { toast('부 포지션은 4개까지 고를 수 있습니다.', 'err'); return; }
+        else subSel.push(k);
+        drawSub();
+      });
+    }
+    drawMain();
+    drawSub();
 
     /* 소속 칩 선택 */
     const selAff = new Set(Array.isArray(p.affiliations) ? p.affiliations : []);
@@ -2863,8 +2910,7 @@
       const peakTier = q('#fPeakTier').value;
       const curTier = q('#fCurTier').value;
       const main = mainSel;
-      const sub = subSel;
-      if (sub && sub === main) { err.textContent = '부 포지션은 주 포지션과 달라야 합니다.'; return; }
+      const sub = subSel.filter(x => x !== main).slice(0, 4);
 
       const row = {
         nickname: nickname,
@@ -2874,7 +2920,8 @@
         current_tier: curTier,
         current_div: DIVISIONAL.has(curTier) ? Number(q('#fCurDiv').value) : null,
         main_pos: main,
-        sub_pos: sub || null,
+        sub_pos: sub[0] || null,
+        sub_positions: sub,
         affiliations: Array.from(selAff)
       };
       if (isEdit) {
