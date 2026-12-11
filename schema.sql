@@ -1132,3 +1132,48 @@ revoke all on function public.set_host_passcode(text)  from public, anon, authen
 -- ============================================================
 -- select public.set_admin_passcode('1234');
 -- select public.set_host_passcode('5678');   -- 개최자(경기 진행·기록) 암호
+
+-- ============================================================
+--  8. 실시간 반영 (Realtime) — publication 등록
+--  아래 블록은 patch-realtime.sql 과 같은 내용입니다.
+--  여러 번 실행해도 안전합니다. (이미 추가된 테이블은 건너뜀)
+-- ============================================================
+do $$
+declare
+  tbl      text;
+  realtime_tables text[] := array[
+    'players',
+    'affiliations',
+    'matches',
+    'match_sets',
+    'mvp_votes',
+    'custom_events',
+    'custom_event_signups'
+  ];
+begin
+  -- Realtime 이 꺼져 있는 프로젝트라면 publication 자체가 없습니다.
+  if not exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+    raise notice 'supabase_realtime publication 이 없습니다. Supabase 대시보드 → Database → Replication 에서 Realtime 을 켜 주세요. (앱은 4초 자동 동기화로 계속 동작합니다)';
+    return;
+  end if;
+
+  foreach tbl in array realtime_tables loop
+    begin
+      execute format('alter publication supabase_realtime add table public.%I', tbl);
+      raise notice '% 테이블을 실시간 구독에 추가했습니다.', tbl;
+    exception
+      when duplicate_object then
+        raise notice '% 테이블은 이미 실시간 구독에 있습니다. (건너뜀)', tbl;
+      when undefined_table then
+        raise notice '% 테이블이 없습니다. schema.sql 을 먼저 실행한 뒤 다시 실행해 주세요. (건너뜀)', tbl;
+    end;
+  end loop;
+end $$;
+
+-- ------------------------------------------------------------
+--  확인 (선택) — 아래 표에 7개 테이블이 모두 보이면 정상입니다.
+-- ------------------------------------------------------------
+-- select schemaname, tablename
+--   from pg_publication_tables
+--  where pubname = 'supabase_realtime'
+--  order by tablename;

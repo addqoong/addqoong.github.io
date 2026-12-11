@@ -366,7 +366,8 @@
      3. 저장소 · API (로컬 ↔ Supabase)
      --------------------------------------------------------- */
   const CFG = window.APP_CONFIG || {};
-  const REMOTE = !!(CFG.SUPABASE_URL && /^https?:\/\//.test(CFG.SUPABASE_URL) && CFG.SUPABASE_ANON_KEY && window.supabase);
+  const REMOTE = !!(CFG.SUPABASE_URL && /^https?:\/\//.test(CFG.SUPABASE_URL) && CFG.SUPABASE_ANON_KEY &&
+    window.supabase && typeof window.supabase.createClient === 'function');
   let sb = null;
   if (REMOTE) {
     try { sb = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY); }
@@ -1104,28 +1105,34 @@
     return null;
   }
 
-  async function loadVotes() {
+  async function loadVotes(opts) {
+    const silent = !!(opts && opts.silent);
     try {
       const rows = await api.listVotes();
       state.votes = buildTally(rows);
       state.voteError = '';
     } catch (e) {
       console.warn('MVP 투표를 불러오지 못했습니다.', e);
-      state.votes = new Map();
-      state.voteError = errMsg(e);
+      if (!silent) {                      // 조용한 동기화 실패는 기존 집계를 유지
+        state.votes = new Map();
+        state.voteError = errMsg(e);
+      }
     }
     state.mvpCounts = computeMvpCounts();
   }
 
-  async function loadAffiliations() {
+  async function loadAffiliations(opts) {
+    const silent = !!(opts && opts.silent);
     try {
       const list = await api.listAffiliations();
       state.affiliations = (list || []).filter(Boolean);
       state.affError = false;
     } catch (e) {
       console.warn('소속 목록을 불러오지 못했습니다.', e);
-      state.affiliations = ['석화고', 'Newplay'];
-      state.affError = true;
+      if (!silent) {                      // 조용한 동기화 실패는 기존 목록을 유지
+        state.affiliations = ['석화고', 'Newplay'];
+        state.affError = true;
+      }
     }
     if (state.playerAff && state.affiliations.indexOf(state.playerAff) < 0) state.playerAff = '';
     if (state.poolAff && state.affiliations.indexOf(state.poolAff) < 0) state.poolAff = '';
@@ -1478,7 +1485,8 @@
     return state.eventForm;
   }
 
-  async function loadEvents() {
+  async function loadEvents(opts) {
+    const silent = !!(opts && opts.silent);
     try {
       const rows = await api.listEvents();
       state.events = (rows || []).map(e => Object.assign({}, e, { signups: e.signups || [] }));
@@ -1486,9 +1494,11 @@
       state.eventsMissing = false;
     } catch (e) {
       console.warn('모집 목록을 불러오지 못했습니다.', e);
-      state.events = [];
-      state.eventsMissing = isMissingEventsDb(e);
-      state.eventsError = String((e && (e.message || e.details || e.hint)) || e);
+      if (!silent) {                      // 조용한 동기화 실패는 기존 목록을 유지
+        state.events = [];
+        state.eventsMissing = isMissingEventsDb(e);
+        state.eventsError = String((e && (e.message || e.details || e.hint)) || e);
+      }
     }
   }
 
@@ -2816,6 +2826,8 @@
     picker = null;
     if (pendingConfirm) { const r = pendingConfirm; pendingConfirm = null; r(false); }
     if (pendingPrompt) { const r = pendingPrompt; pendingPrompt = null; r(null); }
+    // 모달이 닫히면 미뤄 둔 실시간 반영을 실행합니다.
+    setTimeout(flushPendingSync, 0);
   }
 
   function confirmDialog(opts) {
@@ -2984,22 +2996,183 @@
     syncVoteTicker();
   }
 
-  async function loadData() {
-    state.loading = true;
+  /* ---------------------------------------------------------
+     10. 데이터 새로고침 — 실시간 반영의 공통 통로
+     · refreshAll()                 : 전체 새로고침 + 화면 다시 그리기
+     · refreshAll({ silent: true }) : 4초 백업·Realtime·포커스 복귀용.
+       받아온 데이터가 직전과 같으면 DOM 을 건드리지 않고,
+       입력 중이면 포커스가 빠진 뒤 반영합니다.
+     --------------------------------------------------------- */
+
+  /** 화면에 영향을 주는 데이터만 모아 지문(문자열)을 만듭니다. */
+  function dataSignature() {
+    const tally = Array.from(state.votes.entries())
+      .map(([setId, inner]) => [setId, Array.from(inner.entries()).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))])
+      .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    return JSON.stringify({
+      p: state.players,
+      m: state.matches,
+      v: tally,
+      a: state.affiliations,
+      e: state.events
+    });
+  }
+
+  async function refreshAll(opts) {
+    const silent = !!(opts && opts.silent);
+    // 동시 요청 중복 방지 — 4초 백업과 Realtime 이 겹쳐도 1번만 돕니다.
+    if (sync.inFlight) return;
+    sync.inFlight = true;
     try {
-      const res = await Promise.all([api.listPlayers(), api.listMatches()]);
-      state.players = res[0] || [];
-      state.matches = res[1] || [];
-      state.loadError = '';
-    } catch (e) {
-      console.error(e);
-      state.loadError = (e && (e.message || e.details || e.hint)) || String(e);
-      state.players = state.players || [];
-      state.matches = state.matches || [];
+      const before = dataSignature();          // 지금 화면에 그려진 데이터
+      try {
+        const res = await Promise.all([api.listPlayers(), api.listMatches()]);
+        state.players = res[0] || [];
+        state.matches = res[1] || [];
+        state.loadError = '';
+      } catch (e) {
+        if (silent) {
+          // 조용한 동기화는 실패해도 기존 화면을 그대로 둡니다. (에러 토스트 없음)
+          console.warn('자동 동기화 중 데이터를 불러오지 못했습니다.', e);
+        } else {
+          console.error(e);
+          state.loadError = (e && (e.message || e.details || e.hint)) || String(e);
+          state.players = state.players || [];
+          state.matches = state.matches || [];
+        }
+      }
+      await Promise.all([
+        loadVotes({ silent: silent }),
+        loadAffiliations({ silent: silent }),
+        loadEvents({ silent: silent })
+      ]);
+      state.loading = false;
+
+      if (!silent) { renderAll(); return; }
+      if (dataSignature() === before) return;   // 바뀐 게 없으면 DOM 그대로 (깜빡임 0)
+      if (isEditingNow()) {                      // 입력 중 → 포커스가 빠진 뒤 반영
+        sync.pending = true;
+        setSyncLabel();
+        return;
+      }
+      renderAll();
+    } finally {
+      sync.inFlight = false;
     }
-    await Promise.all([loadVotes(), loadAffiliations(), loadEvents()]);
-    state.loading = false;
+  }
+
+  /* ---------------------------------------------------------
+     10-1. 실시간 반영 — Supabase Realtime + 4초 자동 동기화
+     --------------------------------------------------------- */
+  /** Realtime 으로 구독할 테이블 (patch-realtime.sql 의 목록과 같습니다) */
+  const SYNC_TABLES = [
+    'players', 'affiliations', 'matches', 'match_sets',
+    'mvp_votes', 'custom_events', 'custom_event_signups'
+  ];
+  const SYNC_POLL_MS = 4000;      // 4초 자동 동기화 (백업)
+  const SYNC_DEBOUNCE_MS = 250;   // 한 번의 저장 = 여러 행 변경 → 1번만 새로고침
+
+  const sync = {
+    inFlight: false,    // 새로고침 요청 락
+    pending: false,     // 입력/모달 때문에 미뤄 둔 반영
+    debounce: null,     // Realtime 디바운스 타이머
+    poll: null,         // 4초 백업 타이머
+    channel: null,      // Supabase Realtime 채널
+    mode: 'off'         // 'live'(실시간) | 'poll'(자동 동기화) | 'off'(로컬)
+  };
+
+  /** 지금 다시 그리면 사용자가 입력 중인 값이 날아갈 수 있는 순간인지 */
+  function isEditingNow() {
+    const modal = $('#modalRoot');
+    if (modal && !modal.hidden) return true;   // 모달(선수 추가·수정 등)이 열려 있음
+    const el = document.activeElement;
+    if (!el || !el.tagName) return false;
+    const tag = el.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    return !!el.isContentEditable;
+  }
+
+  /** 헤더의 작은 상태 표시 — ● 실시간 / ● 자동 동기화 */
+  function setSyncLabel(mode) {
+    if (mode) sync.mode = mode;
+    const el = $('#liveBadge');
+    if (!el) return;
+    if (sync.mode === 'off') { el.hidden = true; el.textContent = ''; return; }
+    el.hidden = false;
+    const live = sync.mode === 'live';
+    el.className = 'live-badge ' + (live ? 'on' : 'sync');
+    el.textContent = live ? '실시간' : '자동 동기화';
+    el.title = live
+      ? (sync.pending ? '다른 사람의 변경이 새로고침 없이 바로 반영됩니다. 지금은 입력 중이라, 입력이 끝나면 반영합니다.'
+                      : '다른 사람의 변경이 새로고침 없이 바로 반영됩니다.')
+      : (sync.pending ? '4초마다 새로고침해 최신 상태를 유지합니다. 지금은 입력 중이라, 입력이 끝나면 반영합니다.'
+                      : '4초마다 조용히 새로고침해 최신 상태를 유지합니다.');
+  }
+
+  /** 미뤄 둔 반영 실행 — 입력이 끝났거나 모달이 닫혔을 때 */
+  function flushPendingSync() {
+    if (!sync.pending) return;
+    if (isEditingNow()) return;
+    sync.pending = false;
     renderAll();
+    setSyncLabel();
+  }
+
+  /** Realtime 이벤트 → 250ms 디바운스 후 조용한 새로고침 1번 */
+  function scheduleRealtimeRefresh() {
+    if (sync.debounce) clearTimeout(sync.debounce);
+    sync.debounce = setTimeout(() => {
+      sync.debounce = null;
+      refreshAll({ silent: true });
+    }, SYNC_DEBOUNCE_MS);
+  }
+
+  function startRealtime() {
+    if (!USE_REMOTE || !sb || typeof sb.channel !== 'function') return false;
+    let channel = null;
+    try {
+      channel = sb.channel('lol-custom-live');
+      SYNC_TABLES.forEach(table => {
+        channel = channel.on('postgres_changes',
+          { event: '*', schema: 'public', table: table },
+          () => scheduleRealtimeRefresh());
+      });
+      channel.subscribe(status => {
+        const live = status === 'SUBSCRIBED';
+        setSyncLabel(live ? 'live' : 'poll');
+        if (!live && status !== 'SUBSCRIBING') {
+          console.info('실시간 구독을 열지 못했습니다(' + status + '). 4초 자동 동기화로 최신 상태를 유지합니다. ' +
+            'Realtime 을 켜려면 SQL Editor에서 patch-realtime.sql 을 실행하세요.');
+        }
+      });
+      sync.channel = channel;
+      return true;
+    } catch (e) {
+      console.warn('실시간 구독을 열지 못했습니다. 4초 자동 동기화로 최신 상태를 유지합니다.', e);
+      sync.channel = null;
+      return false;
+    }
+  }
+
+  function startAutoSync() {
+    if (!USE_REMOTE) { setSyncLabel('off'); return; }
+    setSyncLabel(sync.mode === 'live' ? 'live' : 'poll');
+
+    // 1) 4초 백업 — 탭이 보이는 동안만
+    if (sync.poll) clearInterval(sync.poll);
+    sync.poll = setInterval(() => {
+      if (document.visibilityState === 'visible') refreshAll({ silent: true });
+    }, SYNC_POLL_MS);
+
+    // 2) 탭이 다시 보이거나 창에 포커스가 돌아올 때 즉시 1회
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') refreshAll({ silent: true });
+      else if (sync.pending) setSyncLabel();
+    });
+    window.addEventListener('focus', () => refreshAll({ silent: true }));
+
+    // 3) 입력이 끝나면 미뤄 둔 반영
+    document.addEventListener('focusout', () => setTimeout(flushPendingSync, 80));
   }
 
   /** 암호를 역할로 바꿉니다. patch 이전이면 verify_admin 으로 되돌아갑니다. */
@@ -3242,7 +3415,7 @@
       const id = await persistProgress(d.matchId || null, payload);
       d.matchId = id;
       saveDraft();
-      await loadData();
+      await refreshAll();
       toast('Set ' + set.set_no + ' 저장 완료 — MVP 투표가 열렸습니다.', 'ok');
     } catch (e) {
       console.error(e);
@@ -3274,7 +3447,7 @@
       await persistProgress(d.matchId || null, payload);
       state.draft = null;
       lsSet('draft', null);
-      await loadData();
+      await refreshAll();
       setView('history');
       toast('경기 기록을 저장했습니다.', 'ok');
     } catch (e) {
@@ -3456,7 +3629,7 @@
           saved = await api.addPlayer(row);
         }
         onDone();
-        await loadData();
+        await refreshAll();
         // 서버 패치 전이면 riot_id / sub_positions 칼럼이 없어 조용히 버려집니다 → 알려 줍니다.
         if (riot && saved && typeof saved === 'object' && !('riot_id' in saved)) {
           toast('롤 닉네임·부 포지션 여러 개는 Supabase에서 patch-riot-id.sql 을 실행한 뒤에 저장됩니다.', 'err');
@@ -3566,7 +3739,7 @@
     if (!ok) return;
     try {
       await api.deleteAffiliation(state.passcode, name);
-      await loadData();
+      await refreshAll();
       toast('소속을 삭제했습니다.', 'ok');
     } catch (e) {
       console.error(e);
@@ -3586,7 +3759,7 @@
     try {
       await api.deletePlayer(state.passcode, id);
       state.selected.delete(id);
-      await loadData();
+      await refreshAll();
       toast('삭제했습니다.');
     } catch (e) { toast('삭제 실패: ' + (e.message || e), 'err'); }
   }
@@ -3597,7 +3770,7 @@
     if (!ok) return;
     try {
       await api.deleteMatch(state.passcode, id);
-      await loadData();
+      await refreshAll();
       toast('경기를 삭제했습니다.');
     } catch (e) { toast('삭제 실패: ' + (e.message || e), 'err'); }
   }
@@ -3838,7 +4011,10 @@
 
     renderAll();
     setView(location.hash.replace('#', '') || 'balance');
-    loadData().then(restoreRole);
+    refreshAll().then(restoreRole);
+    // 실시간 반영 — Realtime(즉시) + 4초 자동 동기화(백업)
+    startRealtime();
+    startAutoSync();
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

@@ -178,6 +178,23 @@ img{max-width:100%}
 }
 .conn-badge.remote{color:var(--green);border-color:rgba(46,230,168,.4);background:rgba(46,230,168,.08)}
 .conn-badge.local{color:var(--gold);border-color:rgba(255,200,87,.35);background:rgba(255,200,87,.07)}
+/* 실시간 반영 상태 — 작고 은은하게 (● 실시간 / ● 자동 동기화) */
+.live-badge{
+  display:inline-flex;align-items:center;gap:5px;
+  font-size:11px;font-weight:700;letter-spacing:.01em;
+  padding:5px 9px;border-radius:999px;
+  border:1px solid var(--line);color:var(--muted);
+  white-space:nowrap;user-select:none;
+}
+.live-badge[hidden]{display:none}
+.live-badge::before{
+  content:'';width:6px;height:6px;border-radius:50%;
+  background:currentColor;opacity:.55;
+}
+.live-badge.on{color:var(--green);border-color:rgba(46,230,168,.32);background:rgba(46,230,168,.07)}
+.live-badge.on::before{opacity:.95;animation:livePulse 2.6s ease-in-out infinite}
+.live-badge.sync{color:var(--muted);background:var(--w02)}
+@keyframes livePulse{0%,100%{opacity:.3}50%{opacity:1}}
 .admin-btn{
   border-radius:999px;padding:8px 14px;font-size:13px;font-weight:700;cursor:pointer;
   border:1px solid var(--line-2);background:var(--w03);color:var(--text-dim);
@@ -973,6 +990,8 @@ input[type=date]:focus,input[type=text]:focus,input[type=password]:focus{outline
 @media (max-width:460px){
   .brand-text b{font-size:14px}
   .admin-btn{padding:7px 11px;font-size:12px}
+  .live-badge{padding:4px 7px;font-size:10px;gap:4px}
+  .live-badge::before{width:5px;height:5px}
   .pool{grid-template-columns:1fr 1fr}
   .pick-info{width:62px}
   .champ-btn{padding:6px 8px;font-size:12.5px}
