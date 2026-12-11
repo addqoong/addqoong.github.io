@@ -9,12 +9,13 @@
 --   · matches      : 경기 1건 (팀 스냅샷 + 스코어)
 --   · match_sets   : 세트별 챔피언 픽 / 승리 팀
 --   · mvp_votes    : 세트별 MVP 투표 (voter_token 당 세트 1표)
---   · app_settings : 관리자 암호 해시 (공개 조회 불가)
+--   · app_settings : 관리자·개최자 암호 해시 (공개 조회 불가)
 --
---  읽기(SELECT)는 누구나, 쓰기는 관리자 암호를 검증하는
+--  읽기(SELECT)는 누구나, 쓰기는 암호를 검증하는
 --  SECURITY DEFINER 함수로만 가능합니다.
---  예외) 선수 추가(add_player_public)와 세트 MVP 투표(vote_set_mvp)는
---       누구나 가능하고, 두 함수는 insert 만 수행합니다.
+--   · 관리자(admin)  : 전부 (선수 수정·삭제, 경기 저장·삭제, 소속 관리)
+--   · 개최자(host)   : 선수 추가 + 팀 확정·세트 진행·경기 저장 (수정·삭제는 불가)
+--   · 구경(viewer)   : 선수 추가(add_player_public) + 세트 MVP 투표(vote_set_mvp)
 -- ============================================================
 
 create extension if not exists pgcrypto with schema extensions;
@@ -227,6 +228,101 @@ set search_path = public, extensions
 as $$
 begin
   return exists (select 1 from public.app_settings where key = 'admin_passcode_hash');
+end;
+$$;
+
+-- ------------------------------------------------------------
+-- 4-1. 개최자(host) — 경기 진행·기록만. 수정·삭제는 불가
+-- ------------------------------------------------------------
+create or replace function public._check_host(p_passcode text)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_hash text;
+begin
+  if p_passcode is null or length(p_passcode) = 0 then
+    return false;
+  end if;
+  select value into v_hash from public.app_settings where key = 'host_passcode_hash';
+  if v_hash is null then
+    return false;
+  end if;
+  return v_hash = public._hash_passcode(p_passcode);
+end;
+$$;
+
+create or replace function public._check_host_or_admin(p_passcode text)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+begin
+  return public._check_host(p_passcode) or public._check_admin(p_passcode);
+end;
+$$;
+
+-- 개최자 암호가 아직 없을 때만 설정합니다.
+create or replace function public.set_host_passcode(p_passcode text)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+begin
+  if p_passcode is null or length(trim(p_passcode)) < 4 then
+    raise exception '암호는 4자 이상이어야 합니다.';
+  end if;
+  if exists (select 1 from public.app_settings where key = 'host_passcode_hash') then
+    raise notice '이미 개최자 암호가 설정되어 있습니다. 그대로 둡니다.';
+    return;
+  end if;
+
+  insert into public.app_settings (key, value)
+  values ('host_passcode_hash', public._hash_passcode(p_passcode))
+  on conflict (key) do update set value = excluded.value, updated_at = now();
+end;
+$$;
+
+-- 개최자 암호 변경 — 기존 개최자 암호 또는 관리자 암호로만
+create or replace function public.change_host_passcode(p_old text, p_new text)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+begin
+  if not public._check_host_or_admin(p_old) then
+    raise exception '개최자 또는 관리자 암호가 올바르지 않습니다.' using errcode = '42501';
+  end if;
+  if p_new is null or length(trim(p_new)) < 4 then
+    raise exception '새 암호는 4자 이상이어야 합니다.';
+  end if;
+
+  insert into public.app_settings (key, value)
+  values ('host_passcode_hash', public._hash_passcode(p_new))
+  on conflict (key) do update set value = excluded.value, updated_at = now();
+end;
+$$;
+
+-- 역할 확인 — 'admin' | 'host' | 'none'
+create or replace function public.verify_role(p_passcode text)
+returns text
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+begin
+  if public._check_admin(p_passcode) then
+    return 'admin';
+  end if;
+  if public._check_host(p_passcode) then
+    return 'host';
+  end if;
+  return 'none';
 end;
 $$;
 
@@ -489,8 +585,8 @@ declare
   v_set   jsonb;
   v_win   text;
 begin
-  if not public._check_admin(p_passcode) then
-    raise exception '관리자 암호가 올바르지 않습니다.' using errcode = '42501';
+  if not public._check_host_or_admin(p_passcode) then
+    raise exception '개최자 또는 관리자 암호가 올바르지 않습니다.' using errcode = '42501';
   end if;
   if jsonb_typeof(coalesce(p_payload->'sets', 'null'::jsonb)) is distinct from 'array'
      or jsonb_array_length(coalesce(p_payload->'sets', '[]'::jsonb)) = 0 then
@@ -560,8 +656,8 @@ declare
   v_set jsonb;
   v_win text;
 begin
-  if not public._check_admin(p_passcode) then
-    raise exception '관리자 암호가 올바르지 않습니다.' using errcode = '42501';
+  if not public._check_host_or_admin(p_passcode) then
+    raise exception '개최자 또는 관리자 암호가 올바르지 않습니다.' using errcode = '42501';
   end if;
   if jsonb_typeof(coalesce(p_payload->'sets', 'null'::jsonb)) is distinct from 'array'
      or jsonb_array_length(coalesce(p_payload->'sets', '[]'::jsonb)) = 0 then
@@ -685,8 +781,10 @@ $$;
 -- 6. 실행 권한
 -- ------------------------------------------------------------
 grant execute on function public.verify_admin(text)               to anon, authenticated;
+grant execute on function public.verify_role(text)                to anon, authenticated;
 grant execute on function public.admin_configured()               to anon, authenticated;
 grant execute on function public.change_admin_passcode(text,text) to anon, authenticated;
+grant execute on function public.change_host_passcode(text,text)  to anon, authenticated;
 grant execute on function public.upsert_player(text, jsonb)       to anon, authenticated;
 grant execute on function public.delete_player(text, uuid)        to anon, authenticated;
 grant execute on function public.save_match(text, jsonb)          to anon, authenticated;
@@ -704,11 +802,15 @@ grant execute on function public.delete_affiliation(text, text)       to anon, a
 -- 기존 암호가 없는 틈에 남이 암호를 선점하는 것을 막습니다.
 revoke all on function public._hash_passcode(text)     from public, anon, authenticated;
 revoke all on function public._check_admin(text)       from public, anon, authenticated;
+revoke all on function public._check_host(text)        from public, anon, authenticated;
+revoke all on function public._check_host_or_admin(text) from public, anon, authenticated;
 revoke all on function public.set_admin_passcode(text) from public, anon, authenticated;
+revoke all on function public.set_host_passcode(text)  from public, anon, authenticated;
 
 -- ============================================================
---  7. 관리자 암호 설정 (딱 한 번)
+--  7. 암호 설정 (딱 한 번)
 --  아래 '1234' 를 원하는 암호(4자 이상)로 바꾼 뒤 실행하세요.
 --  이미 설정했다면 이 줄은 건너뜁니다.
 -- ============================================================
 -- select public.set_admin_passcode('1234');
+-- select public.set_host_passcode('5678');   -- 개최자(경기 진행·기록) 암호

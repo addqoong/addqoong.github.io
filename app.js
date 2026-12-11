@@ -357,6 +357,7 @@
       }));
     },
     async verifyAdmin() { return true; },
+    async verifyRole() { return 'admin'; },
     async adminConfigured() { return false; },
     async upsertPlayer(_pass, p) {
       const list = lsGet('players', []);
@@ -508,6 +509,13 @@
       if (res.error) throw res.error;
       return !!res.data;
     },
+    /* 역할 확인 — 'admin' | 'host' | 'none'. (patch-host-role.sql 이전이면 PGRST202) */
+    async verifyRole(pass) {
+      const res = await sb.rpc('verify_role', { p_passcode: pass });
+      if (res.error) throw res.error;
+      const v = String(res.data == null ? 'none' : res.data).trim().toLowerCase();
+      return (v === 'admin' || v === 'host') ? v : 'none';
+    },
     async adminConfigured() {
       const res = await sb.rpc('admin_configured');
       if (res.error) throw res.error;
@@ -586,7 +594,7 @@
     results: null,
     draft: null,
     activeSet: 0,
-    admin: false,
+    role: 'viewer',          // 'viewer' | 'host' | 'admin'
     passcode: '',
     loading: true,
     loadError: '',
@@ -610,6 +618,26 @@
       return (v && typeof v === 'object' && !Array.isArray(v)) ? v : {};
     })()
   };
+
+  /* ---------------------------------------------------------
+     4-1. 역할 — 구경 / 개최자(host) / 관리자(admin)
+     --------------------------------------------------------- */
+  const ROLE_KO = { viewer: '구경 모드', host: '개최자 모드', admin: '관리자 모드' };
+  function isAdmin() { return state.role === 'admin'; }
+  /** 개최자 또는 관리자 — 경기 진행·기록(팀 확정, 세트 저장, 경기 저장) */
+  function canHost() { return state.role === 'host' || state.role === 'admin'; }
+  function roleText() { return ROLE_KO[state.role] || ROLE_KO.viewer; }
+  /** 개최자 권한이 없으면 안내만 하고 false */
+  function requireHost(what) {
+    if (canHost()) return true;
+    toast('🎮 ' + (what || '이 작업') + ' — 개최자 모드에서 할 수 있습니다. 헤더의 🔒 버튼으로 잠금을 풀어 주세요.', 'err');
+    return false;
+  }
+  function requireAdmin(what) {
+    if (isAdmin()) return true;
+    toast('🔓 ' + (what || '이 작업') + ' — 관리자 모드에서만 할 수 있습니다.', 'err');
+    return false;
+  }
 
   function saveDraft() { lsSet('draft', state.draft); }
   function restoreDraft() {
@@ -1213,11 +1241,16 @@
       if (foot) foot.textContent = '로컬 미리보기 · 이 브라우저에만 저장';
     }
 
-    btn.textContent = state.admin ? '🔓 관리자 모드' : '🔒 구경 모드';
-    btn.title = state.admin
-      ? '클릭하면 구경 모드로 돌아갑니다.'
-      : (USE_REMOTE ? '관리자 암호를 입력하면 저장·수정할 수 있습니다.' : '로컬 미리보기에서는 바로 편집할 수 있습니다.');
-    document.body.classList.toggle('is-admin', !!state.admin);
+    btn.textContent = state.role === 'admin' ? '🔓 관리자 모드' : state.role === 'host' ? '🎮 개최자 모드' : '🔒 구경 모드';
+    btn.className = 'admin-btn role-' + state.role;
+    btn.title = state.role === 'viewer'
+      ? (USE_REMOTE
+          ? '암호를 넣으면 🎮 개최자 모드(경기 진행·기록) 또는 🔓 관리자 모드(수정·삭제)로 바뀝니다.'
+          : '로컬 미리보기에서는 바로 편집할 수 있습니다.')
+      : roleText() + ' — 클릭하면 구경 모드로 돌아갑니다.';
+    btn.setAttribute('aria-label', '현재 ' + roleText() + ' · 클릭해서 전환');
+    document.body.classList.toggle('is-host', canHost());
+    document.body.classList.toggle('is-admin', isAdmin());
   }
 
   /* ---------------------------------------------------------
@@ -1369,7 +1402,8 @@
         '</div>' +
         '<div class="split-foot">' +
         '<span class="hint">' + (r.pen === 0 ? '전원 주 포지션 배치' : '포지션 손실이 가장 적은 배치로 자동 정렬') + '</span>' +
-        '<button class="btn primary small" data-action="apply" data-idx="' + idx + '">이 조합으로 확정 →</button>' +
+        '<button class="btn primary small host-only" data-action="apply" data-idx="' + idx + '">이 조합으로 확정 →</button>' +
+        '<span class="hint viewer-hint">🎮 개최자 모드에서 확정</span>' +
         '</div>' +
         '</article>';
     }).join('');
@@ -1622,6 +1656,7 @@
   }
 
   function swapSides() {
+    if (!requireHost('진영 교체')) return;
     if (!state.draft) return;
     const set = state.draft.sets[Math.min(Math.max(0, state.activeSet), state.draft.sets.length - 1)];
     set.swap = !set.swap;
@@ -1741,6 +1776,7 @@
     state.activeSet = idx;
     const set = d.sets[idx];
     const score = setWins(d);
+    const host = canHost();
 
     // 세트 탭
     const setTabs = d.sets.map((s, i) =>
@@ -1748,13 +1784,13 @@
       (s.winner ? '<span class="w ' + s.winner + '"></span>' : '<span class="w"></span>') +
       'Set ' + s.set_no + '</button>'
     ).join('') +
-      '<button class="set-tab add" data-action="add-set">＋ 세트 추가</button>';
+      (host ? '<button class="set-tab add" data-action="add-set">＋ 세트 추가</button>' : '');
 
-    // 모드
+    // 모드 — 구경 모드는 현재 모드만 보여 줍니다
     const modeSeg =
       '<div class="seg" role="group" aria-label="피어리스 모드">' +
-      '<button type="button" data-action="mode" data-mode="fearless" class="' + (d.mode !== 'hard' ? 'on' : '') + '">피어리스</button>' +
-      '<button type="button" data-action="mode" data-mode="hard" class="' + (d.mode === 'hard' ? 'on hard' : '') + '">하드 피어리스</button>' +
+      '<button type="button" data-action="mode" data-mode="fearless" class="' + (d.mode !== 'hard' ? 'on' : '') + '"' + (host ? '' : ' disabled') + '>피어리스</button>' +
+      '<button type="button" data-action="mode" data-mode="hard" class="' + (d.mode === 'hard' ? 'on hard' : '') + '"' + (host ? '' : ' disabled') + '>하드 피어리스</button>' +
       '</div>';
 
     const modeNote = d.mode === 'hard'
@@ -1769,8 +1805,10 @@
         return '<div class="pick-row">' +
           '<span class="pchip ' + side + '">' + posLabel(pos) + '</span>' +
           '<span class="pick-info"><b>' + esc(mem ? mem.nickname : '—') + '</b><small>' + esc(mem ? mem.tier : '') + '</small></span>' +
-          '<button type="button" class="champ-btn' + (ch ? ' filled' : '') + '" data-action="pick" data-side="' + side + '" data-pos="' + pos + '" data-set="' + idx + '">' +
-          (ch ? champImg(ch) + '<span class="nm">' + esc(ch) + '</span>' : '<span class="ph">＋</span><span class="nm">챔피언 선택</span>') +
+          '<button type="button" class="champ-btn' + (ch ? ' filled' : '') + '" data-action="pick" data-side="' + side + '" data-pos="' + pos + '" data-set="' + idx + '"' + (host ? '' : ' disabled') + '>' +
+          (ch ? champImg(ch) + '<span class="nm">' + esc(ch) + '</span>'
+              : (host ? '<span class="ph">＋</span><span class="nm">챔피언 선택</span>'
+                      : '<span class="ph">—</span><span class="nm">미기록</span>')) +
           '</button>' +
           '</div>';
       }).join('');
@@ -1780,13 +1818,13 @@
     };
 
     const winBtn = (side, text) =>
-      '<button type="button" class="win-btn ' + side + (set.winner === side ? ' on' : '') + '" data-action="winner" data-side="' + side + '" data-set="' + idx + '">' + text + '</button>';
+      '<button type="button" class="win-btn ' + side + (set.winner === side ? ' on' : '') + '" data-action="winner" data-side="' + side + '" data-set="' + idx + '"' + (host ? '' : ' disabled') + '>' + text + '</button>';
 
     const blueRoster = rosterOf(teamForSide('blue', set));
     const tools = '<div class="board-tools">' +
       '<span class="bt-info">Set ' + set.set_no + ' · 블루 진영 <b>' + esc((blueRoster[0] || {}).nickname || '—') + '</b> 팀' +
       (set.swap ? ' <span class="swapped">진영 교체</span>' : '') + '</span>' +
-      '<button type="button" class="btn ghost small" data-action="swap-sides">🔄 블루 ↔ 레드 진영 바꾸기</button>' +
+      (host ? '<button type="button" class="btn ghost small" data-action="swap-sides">🔄 블루 ↔ 레드 진영 바꾸기</button>' : '') +
       '</div>';
 
     const board = tools + '<div class="board">' +
@@ -1800,7 +1838,7 @@
       '</div>' +
       '<div class="set-foot">' +
       winBtn('blue', '블루 승리') +
-      '<span class="mid">세트 승리 팀을 눌러 주세요</span>' +
+      '<span class="mid">' + (host ? '세트 승리 팀을 눌러 주세요' : '🔒 세트 승리 기록은 개최자 모드에서') + '</span>' +
       winBtn('red', '레드 승리') +
       '</div>';
 
@@ -1838,12 +1876,12 @@
           '<span>이 세트 MVP 투표가 열려 있습니다. 관전자는 「MVP 투표」 탭에서도 투표할 수 있습니다.</span>' +
           '<span class="grow"></span>' +
           '<button class="btn ghost tiny" data-action="go-mvp">MVP 투표 탭</button>' +
-          (state.admin ? '<button class="btn ghost tiny" data-action="save-progress">세트 내용 다시 저장</button>' : '') +
+          (host ? '<button class="btn ghost tiny" data-action="save-progress">세트 내용 다시 저장</button>' : '') +
           '</div>' +
           voteWidgetHtml(saved.match, saved.set, false) +
           '</div>';
       }
-      if (!state.admin || !set.winner) return '';
+      if (!host || !set.winner) return '';
       return '<div class="live-mvp">' +
         '<div class="live-bar">' +
         '<span class="live-dot" aria-hidden="true"></span>' +
@@ -1855,6 +1893,8 @@
     })();
 
     root.innerHTML =
+      (host ? '' :
+        '<div class="role-banner">🔒 <b>구경 모드</b> — 지금은 보기만 됩니다. 헤더의 <b>🔒 구경 모드</b> 버튼에 <b>개최자 암호</b>를 넣으면 팀 확정·세트 기록·경기 저장을 할 수 있습니다.</div>') +
       '<div class="draft-head">' +
       '<div class="matchup">' +
       '<span class="side blue">' + esc(d.blue.map(m => m.nickname).join(' · ')) + '</span>' +
@@ -1863,8 +1903,8 @@
       '</div>' +
       '<div class="draft-controls">' +
       modeSeg +
-      '<input type="date" id="draftDate" value="' + esc(d.played_on || todayISO()) + '" aria-label="경기 날짜">' +
-      '<input type="text" id="draftNote" value="' + esc(d.note || '') + '" placeholder="메모 (선택)" maxlength="60" aria-label="메모">' +
+      '<input type="date" id="draftDate" value="' + esc(d.played_on || todayISO()) + '" aria-label="경기 날짜"' + (host ? '' : ' disabled') + '>' +
+      '<input type="text" id="draftNote" value="' + esc(d.note || '') + '" placeholder="메모 (선택)" maxlength="60" aria-label="메모"' + (host ? '' : ' disabled') + '>' +
       '</div>' +
       '</div>' +
       '<p class="mode-note">' + modeNote + '</p>' +
@@ -1875,14 +1915,16 @@
       '<div class="draft-foot">' +
       '<div class="left">' +
       '<button class="btn ghost small" data-action="copy-draft">📋 카톡/디코 복사</button>' +
-      '<button class="btn ghost small admin-only" data-action="reset-draft">초안 비우기</button>' +
-      (d.sets.length > 1 ? '<button class="btn ghost small admin-only" data-action="remove-set">이 세트 삭제</button>' : '') +
+      (host ? '<button class="btn ghost small" data-action="reset-draft">초안 비우기</button>' : '') +
+      (host && d.sets.length > 1 ? '<button class="btn ghost small" data-action="remove-set">이 세트 삭제</button>' : '') +
       '</div>' +
       '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end">' +
-      '<span class="draft-note admin-hint">' + (d.matchId
+      (host ?
+        '<span class="draft-note host-hint">' + (d.matchId
           ? '이미 서버에 저장된 경기입니다. 「경기 저장」은 같은 경기를 업데이트합니다.'
           : '세트 승리까지 정하면 저장할 수 있습니다.') + '</span>' +
-      '<button class="btn primary admin-only" data-action="save-match">경기 저장</button>' +
+        '<button class="btn primary" data-action="save-match">경기 저장</button>'
+        : '<span class="draft-note">🔒 구경 모드 — 저장은 개최자 모드에서 열립니다.</span>') +
       '</div>' +
       '</div>';
 
@@ -2088,7 +2130,8 @@
 
     root.innerHTML = affPanel + addPanel + boardHtml() + '<div class="table">' + head + rows + '</div>' +
       '<p class="hint-text" style="margin-top:15px">누구나 <b>선수를 추가</b>할 수 있습니다.' +
-      '<span class="admin-hint"> 선수 <b>수정·삭제</b>와 경기 <b>저장·삭제</b>, <b>소속 관리</b>는 관리자 모드에서만 가능합니다.</span></p>';
+      '<span class="admin-hint"> 선수 <b>수정·삭제</b>, 경기 <b>삭제</b>, <b>소속 관리</b>는 관리자 모드에서만 가능합니다.</span>' +
+      '<span class="host-hint"> 팀 확정·세트 기록·경기 저장은 <b>개최자</b> 모드에서 가능합니다.</span></p>';
     if (state.addOpen) mountAddPanel();
   }
 
@@ -2206,8 +2249,8 @@
     return new Promise(resolve => {
       pendingPrompt = resolve;
       openModal({
-        title: title || '관리자 암호',
-        body: '<div class="field"><label for="passInput">관리자 암호</label>' +
+        title: title || '암호 입력',
+        body: '<div class="field"><label for="passInput">암호</label>' +
           '<input id="passInput" type="password" autocomplete="current-password" placeholder="암호 입력"></div>' +
           '<div class="err" id="passErr"></div>' +
           (hint ? '<p class="hint-text">' + hint + '</p>' : ''),
@@ -2229,6 +2272,7 @@
 
   /* ------- 챔피언 선택기 ------- */
   function openPicker(side, pos, setIdx) {
+    if (!requireHost('챔피언 기록')) return;
     const d = state.draft;
     if (!d) return;
     const set = d.sets[setIdx];
@@ -2309,6 +2353,7 @@
 
   function chooseChamp(ko) {
     if (!picker) return;
+    if (!requireHost('챔피언 기록')) return;
     const blk = champBlock(ko, picker.side, picker.set, picker.pos);
     if (blk.blocked) { toast(blk.reason + ' — 선택할 수 없는 챔피언입니다.', 'err'); return; }
     const d = state.draft;
@@ -2366,9 +2411,23 @@
     renderAll();
   }
 
-  async function toggleAdmin() {
-    if (state.admin) {
-      state.admin = false;
+  /** 암호를 역할로 바꿉니다. patch 이전이면 verify_admin 으로 되돌아갑니다. */
+  async function roleFromPasscode(pass) {
+    try {
+      return { role: await api.verifyRole(pass), fallback: false };
+    } catch (e) {
+      const raw = (e && (e.message || e.details || e.hint)) || '';
+      const missing = (e && (e.code === 'PGRST202' || e.code === '42883')) ||
+        /verify_role|could not find the function|schema cache/i.test(raw);
+      if (!missing) throw e;
+      const ok = await api.verifyAdmin(pass);
+      return { role: ok ? 'admin' : 'none', fallback: true };
+    }
+  }
+
+  async function toggleRole() {
+    if (state.role !== 'viewer') {
+      state.role = 'viewer';
       state.passcode = '';
       try { sessionStorage.removeItem(LS + 'pass'); } catch (e) {}
       if (!USE_REMOTE) lsSet('localAdmin', false);
@@ -2377,41 +2436,48 @@
       return;
     }
     if (!USE_REMOTE) {
-      state.admin = true;
+      state.role = 'admin';
       lsSet('localAdmin', true);
       renderAll();
       toast('로컬 미리보기 — 이 브라우저에만 저장됩니다.', 'ok');
       return;
     }
-    const pass = await promptPasscode('관리자 모드',
-      '암호를 잊었다면 Supabase SQL Editor에서 <code>change_admin_passcode(기존, 새)</code>를 실행하세요.');
+    const pass = await promptPasscode('모드 잠금 해제',
+      '🎮 <b>개최자 암호</b> — 팀 확정·세트 진행·MVP 투표 열기·경기 저장<br>' +
+      '🔓 <b>관리자 암호</b> — 개최자 기능 + 선수 수정·삭제, 경기 삭제, 소속 관리<br>' +
+      '암호를 잊었다면 SQL Editor에서 <code>change_host_passcode(기존, 새)</code> / <code>change_admin_passcode(기존, 새)</code>.');
     if (pass == null) return;
+
+    let res;
     try {
-      const ok = await api.verifyAdmin(pass);
-      if (!ok) {
-        let configured = true;
-        try { configured = await api.adminConfigured(); } catch (e) {}
-        toast(configured ? '암호가 올바르지 않습니다.' : '아직 관리자 암호가 설정되지 않았습니다. schema.sql의 set_admin_passcode 를 실행하세요.', 'err');
-        return;
-      }
-      state.admin = true;
-      state.passcode = pass;
-      try { sessionStorage.setItem(LS + 'pass', pass); } catch (e) {}
-      renderAll();
-      toast('관리자 모드로 전환했습니다.', 'ok');
+      res = await roleFromPasscode(pass);
     } catch (e) {
-      toast('확인 중 오류: ' + (e.message || e), 'err');
+      toast('확인 중 오류: ' + ((e && (e.message || e.details || e.hint)) || e), 'err');
+      return;
     }
+    if (res.role === 'none') {
+      toast(res.fallback
+        ? '암호가 올바르지 않습니다. 개최자 역할은 아직 서버에 없으니 SQL Editor에서 patch-host-role.sql 을 실행해 주세요.'
+        : '암호가 올바르지 않습니다.', 'err');
+      return;
+    }
+
+    state.role = res.role;
+    state.passcode = pass;
+    try { sessionStorage.setItem(LS + 'pass', pass); } catch (e) {}
+    renderAll();
+    toast(res.role === 'admin' ? '🔓 관리자 모드로 전환했습니다.' : '🎮 개최자 모드로 전환했습니다.', 'ok');
   }
 
-  async function restoreAdmin() {
+  async function restoreRole() {
     if (!USE_REMOTE) return;
     let pass = '';
     try { pass = sessionStorage.getItem(LS + 'pass') || ''; } catch (e) {}
     if (!pass) return;
     try {
-      if (await api.verifyAdmin(pass)) {
-        state.admin = true;
+      const res = await roleFromPasscode(pass);
+      if (res.role === 'host' || res.role === 'admin') {
+        state.role = res.role;
         state.passcode = pass;
         renderAll();
       } else {
@@ -2459,6 +2525,7 @@
   }
 
   function applyResult(idx) {
+    if (!requireHost('팀 확정')) return;
     const r = state.results && state.results[idx];
     if (!r) return;
     state.draft = draftFromResult(r);
@@ -2470,6 +2537,7 @@
   }
 
   function addSet() {
+    if (!requireHost('세트 추가')) return;
     if (!state.draft) return;
     const no = state.draft.sets.length + 1;
     if (no > 20) { toast('세트는 20개까지입니다.', 'err'); return; }
@@ -2480,6 +2548,7 @@
   }
 
   async function removeSet() {
+    if (!requireHost('세트 삭제')) return;
     if (!state.draft || state.draft.sets.length <= 1) return;
     const idx = state.activeSet;
     const set = state.draft.sets[idx];
@@ -2499,6 +2568,7 @@
   }
 
   function setWinner(side, setIdx) {
+    if (!requireHost('세트 승리 기록')) return;
     if (!state.draft) return;
     const s = state.draft.sets[setIdx];
     s.winner = s.winner === side ? null : side;
@@ -2507,6 +2577,7 @@
   }
 
   function setMode(mode) {
+    if (!requireHost('피어리스 모드 변경')) return;
     if (!state.draft) return;
     if (state.draft.mode === mode) return;
     state.draft.mode = mode;
@@ -2566,7 +2637,7 @@
   }
 
   async function saveSetProgress() {
-    if (!state.admin) { toast('관리자 모드에서 저장할 수 있습니다.', 'err'); return; }
+    if (!requireHost('세트 저장')) return;
     const d = state.draft;
     if (!d) return;
     const set = d.sets[Math.min(Math.max(0, state.activeSet), d.sets.length - 1)];
@@ -2591,7 +2662,7 @@
   }
 
   async function saveMatch() {
-    if (!state.admin) { toast('관리자 모드에서 저장할 수 있습니다.', 'err'); return; }
+    if (!requireHost('경기 저장')) return;
     const d = state.draft;
     if (!d) return;
 
@@ -2624,6 +2695,7 @@
   }
 
   async function resetDraft() {
+    if (!requireHost('초안 비우기')) return;
     if (!state.draft) return;
     const ok = await confirmDialog({ title: '초안 비우기', danger: true, okText: '비우기', message: '진행 중인 경기 초안과 입력한 챔피언이 모두 사라집니다. 계속할까요?' });
     if (!ok) return;
@@ -2760,7 +2832,7 @@
 
       try {
         if (isEdit) {
-          if (!state.admin) { err.textContent = '선수 수정은 관리자 모드에서만 할 수 있습니다.'; return; }
+          if (!isAdmin()) { err.textContent = '선수 수정은 관리자 모드에서만 할 수 있습니다.'; return; }
           await api.upsertPlayer(state.passcode, row);
         } else {
           await api.addPlayer(row);
@@ -2840,6 +2912,7 @@
 
   /* ------- 소속 관리 ------- */
   async function addAffiliation() {
+    if (!requireAdmin('소속 관리')) return;
     const input = $('#affInput');
     const name = (input ? input.value : '').trim();
     if (!name) { toast('소속 이름을 입력하세요.', 'err'); return; }
@@ -2862,6 +2935,7 @@
   }
 
   async function deleteAffiliation(name) {
+    if (!requireAdmin('소속 관리')) return;
     if (!name) return;
     const ok = await confirmDialog({
       title: '소속 삭제', danger: true, okText: '삭제',
@@ -2879,6 +2953,7 @@
   }
 
   async function deletePlayer(id) {
+    if (!requireAdmin('선수 삭제')) return;
     const p = state.players.find(x => x.id === id);
     if (!p) return;
     const ok = await confirmDialog({
@@ -2895,6 +2970,7 @@
   }
 
   async function deleteMatch(id) {
+    if (!requireAdmin('경기 삭제')) return;
     const ok = await confirmDialog({ title: '경기 삭제', danger: true, okText: '삭제', message: '이 경기 기록과 세트 픽이 함께 삭제됩니다. 계속할까요?' });
     if (!ok) return;
     try {
@@ -2947,7 +3023,7 @@
     const tab = e.target.closest('.tab');
     if (tab) { setView(tab.dataset.view); return; }
 
-    if (e.target.closest('#adminBtn')) { toggleAdmin(); return; }
+    if (e.target.closest('#adminBtn')) { toggleRole(); return; }
 
     const el = e.target.closest('[data-action]');
     if (!el) return;
@@ -2967,13 +3043,13 @@
       case 'pick': openPicker(el.dataset.side, el.dataset.pos, Number(el.dataset.set)); break;
       case 'pick-champ': chooseChamp(el.dataset.ko); break;
       case 'clear-pick':
-        if (picker) {
+        if (picker && requireHost('챔피언 기록')) {
           state.draft.sets[picker.set][picker.side + '_picks'][picker.pos] = '';
           saveDraft(); closeModal(); renderDraft();
         }
         break;
       case 'save-match': saveMatch(); break;
-      case 'reset-draft': if (state.admin) resetDraft(); break;
+      case 'reset-draft': if (requireHost('초안 비우기')) resetDraft(); break;
       case 'add-player': openAddPlayer(); break;
       case 'add-player-cancel': closeAddPlayer(); break;
       case 'vote-mvp': castVote(el.dataset.set, el.dataset.nick); break;
@@ -3105,7 +3181,7 @@
     if (window.supabase && window.supabase.version) console.info('supabase-js', window.supabase.version);
     restoreDraft();
     bindEvents();
-    if (!USE_REMOTE && lsGet('localAdmin', false)) state.admin = true;
+    if (!USE_REMOTE && lsGet('localAdmin', false)) state.role = 'admin';
 
     // 무게 슬라이더 초기 표시
     const w = $('#weightInput');
@@ -3116,7 +3192,7 @@
 
     renderAll();
     setView(location.hash.replace('#', '') || 'balance');
-    loadData().then(restoreAdmin);
+    loadData().then(restoreRole);
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
