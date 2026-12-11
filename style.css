@@ -1281,8 +1281,9 @@ body:not(.is-host) .viewer-hint{display:inline}
 
 /* 참가 신청 */
 .esignup{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:0 14px 12px}
-.esignup .esel{font-size:12px;padding:7px 9px;border-radius:9px}
-.esignup .esel-player{flex:1;min-width:170px}
+.esignup .esel{font-size:12px;padding:7px 9px;border-radius:9px;flex:0 1 auto;min-width:0;max-width:100%}
+.esignup .esel-player{flex:1 1 200px;min-width:0;max-width:100%}
+.esignup .btn{flex:none}
 .esignup-none{margin:0;padding:0 14px 12px;font-size:11.5px;color:var(--muted)}
 
 /* 개최자·관리자 버튼 */
