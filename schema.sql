@@ -33,7 +33,8 @@ insert into public.affiliations (name) values ('석화고'), ('Newplay')
 
 create table if not exists public.players (
   id           uuid primary key default gen_random_uuid(),
-  nickname     text not null,
+  nickname     text not null,          -- 이름 (화면 표시용)
+  riot_id      text,                   -- 롤 닉네임#태그 (로비 초대용 · 선택)
   affiliations text[] not null default '{}'::text[],
   peak_tier    text not null default 'SILVER'
                check (peak_tier in ('IRON','BRONZE','SILVER','GOLD','PLATINUM','EMERALD','DIAMOND','MASTER','GRANDMASTER','CHALLENGER')),
@@ -52,6 +53,9 @@ create unique index if not exists players_nickname_lower_key on public.players (
 
 -- 기존 DB에 소속 칼럼이 없을 때만 추가합니다.
 alter table public.players add column if not exists affiliations text[] not null default '{}'::text[];
+
+-- 기존 DB에 롤 닉네임(초대용) 칼럼이 없을 때만 추가합니다.
+alter table public.players add column if not exists riot_id text;
 
 create table if not exists public.matches (
   id         uuid primary key default gen_random_uuid(),
@@ -339,6 +343,7 @@ declare
   v_row  public.players;
   v_id   uuid;
   v_nick text := nullif(trim(coalesce(p_player->>'nickname', '')), '');
+  v_riot text := nullif(trim(coalesce(p_player->>'riot_id', '')), '');
   v_affils text[] := '{}'::text[];
 begin
   if not public._check_admin(p_passcode) then
@@ -346,6 +351,9 @@ begin
   end if;
   if v_nick is null then
     raise exception '닉네임을 입력하세요.';
+  end if;
+  if length(v_riot) > 40 then
+    raise exception '롤 닉네임은 40자까지 입력할 수 있습니다.';
   end if;
 
   -- 소속: 등록된 소속만, 중복 제거, 최대 5개
@@ -366,9 +374,10 @@ begin
   v_id := nullif(p_player->>'id', '')::uuid;
 
   if v_id is null then
-    insert into public.players (nickname, peak_tier, peak_div, current_tier, current_div, main_pos, sub_pos, affiliations)
+    insert into public.players (nickname, riot_id, peak_tier, peak_div, current_tier, current_div, main_pos, sub_pos, affiliations)
     values (
       v_nick,
+      v_riot,
       coalesce(p_player->>'peak_tier', 'SILVER'),
       nullif(p_player->>'peak_div', '')::int,
       coalesce(p_player->>'current_tier', 'SILVER'),
@@ -381,6 +390,7 @@ begin
   else
     update public.players set
       nickname     = v_nick,
+      riot_id      = case when p_player ? 'riot_id' then v_riot else riot_id end,
       peak_tier    = coalesce(p_player->>'peak_tier', peak_tier),
       peak_div     = case when p_player ? 'peak_div' then nullif(p_player->>'peak_div','')::int else peak_div end,
       current_tier = coalesce(p_player->>'current_tier', current_tier),
@@ -430,6 +440,7 @@ declare
   v_tiers    text[] := array['IRON','BRONZE','SILVER','GOLD','PLATINUM','EMERALD','DIAMOND','MASTER','GRANDMASTER','CHALLENGER'];
   v_pos      text[] := array['TOP','JUNGLE','MID','ADC','SUPPORT'];
   v_nick     text := nullif(regexp_replace(trim(coalesce(p_player->>'nickname', '')), '\s+', ' ', 'g'), '');
+  v_riot     text := nullif(trim(coalesce(p_player->>'riot_id', '')), '');
   v_peak     text := upper(nullif(trim(coalesce(p_player->>'peak_tier', '')), ''));
   v_cur      text := upper(nullif(trim(coalesce(p_player->>'current_tier', '')), ''));
   v_main     text := upper(nullif(trim(coalesce(p_player->>'main_pos', '')), ''));
@@ -446,6 +457,9 @@ begin
   end if;
   if length(v_nick) > 24 then
     raise exception '닉네임은 24자까지 입력할 수 있습니다.';
+  end if;
+  if length(v_riot) > 40 then
+    raise exception '롤 닉네임은 40자까지 입력할 수 있습니다.';
   end if;
 
   v_peak := coalesce(v_peak, 'SILVER');
@@ -483,9 +497,10 @@ begin
     raise exception '소속은 5개까지 선택할 수 있습니다.';
   end if;
 
-  insert into public.players (nickname, peak_tier, peak_div, current_tier, current_div, main_pos, sub_pos, affiliations)
+  insert into public.players (nickname, riot_id, peak_tier, peak_div, current_tier, current_div, main_pos, sub_pos, affiliations)
   values (
     v_nick,
+    v_riot,
     v_peak,
     case when v_peak in ('MASTER','GRANDMASTER','CHALLENGER') then null
          else least(4, greatest(1, coalesce(v_peak_div, 4))) end,

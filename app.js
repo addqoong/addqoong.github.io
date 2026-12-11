@@ -228,6 +228,26 @@
     } catch (e) { return false; }
   }
 
+  /** 롤 닉네임#태그 (초대용) — 없으면 '' */
+  function riotOf(p) {
+    return String((p && p.riot_id) || '').trim();
+  }
+
+  /** 초대용 닉네임 — 최신 선수 정보의 riot_id → 저장된 스냅샷 → 이름 순서 */
+  function inviteNameOf(mem) {
+    if (!mem) return '';
+    const lv = state.players.find(x => x.id && x.id === mem.id) ||
+      state.players.find(x => norm(x.nickname) === norm(mem.nickname));
+    return riotOf(lv) || riotOf(mem) || String(mem.nickname || '').trim();
+  }
+
+  /** 로비 초대용 목록 — 블루/레드 순서 그대로. riot_id 가 없으면 이름으로 채웁니다. */
+  function inviteTextOf(d) {
+    const team = (label, list) =>
+      label + ': ' + (list || []).map(inviteNameOf).filter(Boolean).join(', ');
+    return ['[LOL CUSTOM] 초대용 롤 닉네임', team('블루', d.blue), team('레드', d.red)].join('\n');
+  }
+
   function memberLine(mem, live) {
     if (!mem) return '';
     const pos = mem.pos ? (POS_KO[mem.pos] || mem.pos) : '';
@@ -290,6 +310,20 @@
   async function copySummary(text) {
     const ok = await copyText(text);
     toast(ok ? '복사했습니다. 카톡·디코에 붙여넣으세요.' : '복사하지 못했습니다. 브라우저 권한을 확인해 주세요.', ok ? 'ok' : 'err');
+  }
+
+  /** 세트 진행 화면의 「📋 초대용 롤닉 복사」 */
+  async function copyInviteRiot() {
+    if (!state.draft) { toast('진행 중인 경기가 없습니다.', 'err'); return; }
+    const ok = await copyText(inviteTextOf(state.draft));
+    toast(ok ? '초대용 롤 닉네임을 복사했습니다. 로비에서 붙여넣어 초대하세요.'
+             : '복사하지 못했습니다. 브라우저 권한을 확인해 주세요.', ok ? 'ok' : 'err');
+  }
+
+  /** 선수 추가·수정 폼의 「롤 닉네임」 값 검증 (선택 입력 · 최대 40자) */
+  function riotInputError(v) {
+    if (v.length > 40) return '롤 닉네임#태그는 40자까지 입력할 수 있습니다.';
+    return '';
   }
 
   /* ---------------------------------------------------------
@@ -1676,6 +1710,7 @@
       .map(a => ({
         id: a.p.id,
         nickname: a.p.nickname,
+        riot_id: riotOf(a.p),
         pos: a.pos,
         tier: tierLabel(a.p.current_tier, a.p.current_div)
       }));
@@ -1821,6 +1856,11 @@
       '<button type="button" class="win-btn ' + side + (set.winner === side ? ' on' : '') + '" data-action="winner" data-side="' + side + '" data-set="' + idx + '"' + (host ? '' : ' disabled') + '>' + text + '</button>';
 
     const blueRoster = rosterOf(teamForSide('blue', set));
+    const inviteReady = d.blue.concat(d.red).some(m => {
+      const lv = state.players.find(x => m.id && x.id === m.id) ||
+        state.players.find(x => norm(x.nickname) === norm(m.nickname));
+      return !!riotOf(lv) || !!riotOf(m);
+    });
     const tools = '<div class="board-tools">' +
       '<span class="bt-info">Set ' + set.set_no + ' · 블루 진영 <b>' + esc((blueRoster[0] || {}).nickname || '—') + '</b> 팀' +
       (set.swap ? ' <span class="swapped">진영 교체</span>' : '') + '</span>' +
@@ -1902,6 +1942,7 @@
       '<span class="side red">' + esc(d.red.map(m => m.nickname).join(' · ')) + '</span>' +
       '</div>' +
       '<div class="draft-controls">' +
+      (inviteReady ? '<button type="button" class="btn ghost small" data-action="copy-invite" title="블루·레드 롤 닉네임#태그를 한 번에 복사합니다. (없는 선수는 이름으로)">📋 초대용 롤닉 복사</button>' : '') +
       modeSeg +
       '<input type="date" id="draftDate" value="' + esc(d.played_on || todayISO()) + '" aria-label="경기 날짜"' + (host ? '' : ' disabled') + '>' +
       '<input type="text" id="draftNote" value="' + esc(d.note || '') + '" placeholder="메모 (선택)" maxlength="60" aria-label="메모"' + (host ? '' : ' disabled') + '>' +
@@ -2103,7 +2144,7 @@
     }
 
     const head = '<div class="tr th">' +
-      '<div>닉네임</div><div>최고 티어</div><div>현재 티어</div><div>포지션</div><div>전적</div><div>승률</div><div>MVP</div><div>최근 챔피언</div><div></div>' +
+      '<div>이름</div><div>롤 닉네임</div><div>최고 티어</div><div>현재 티어</div><div>포지션</div><div>전적</div><div>승률</div><div>MVP</div><div>최근 챔피언</div><div></div>' +
       '</div>';
     const rows = players.map(p => {
       const st = statFor(p);
@@ -2114,6 +2155,9 @@
       return '<div class="tr">' +
         '<div class="nick"><span class="av">' + esc((p.nickname || '?').slice(0, 1)) + '</span><span>' + esc(p.nickname) + '</span>' +
         affOf(p).map(a => '<span class="aff">' + esc(a) + '</span>').join('') + '</div>' +
+        '<div class="cell riot" data-label="롤 닉네임">' + (riotOf(p)
+          ? '<button type="button" class="riot-chip" data-action="copy-riot" data-copy="' + esc(riotOf(p)) + '" title="' + esc(riotOf(p)) + ' — 눌러서 복사" aria-label="' + esc(riotOf(p)) + ' 복사">' + esc(riotOf(p)) + '</button>'
+          : '') + '</div>' +
         '<div class="cell tier ' + tierClass(p.peak_tier) + '" data-label="최고">' + esc(tierLabel(p.peak_tier, p.peak_div)) + '</div>' +
         '<div class="cell tier ' + tierClass(p.current_tier) + '" data-label="현재">' + esc(tierLabel(p.current_tier, p.current_div)) + '</div>' +
         '<div class="cell pos" data-label="포지션">' + posLabel(p.main_pos) + (p.sub_pos ? '<span class="pos-sep">/</span>' + posLabel(p.sub_pos) : '') + '</div>' +
@@ -2727,7 +2771,11 @@
 
   /** 선수 추가·수정 폼 본문 — 모달(수정)과 플레이어 탭 인라인 패널(추가)이 같은 마크업을 씁니다. */
   function playerFormBody(p, isEdit) {
-    return '<div class="field"><label for="fNick">닉네임 *</label><input id="fNick" type="text" value="' + esc(p.nickname || '') + '" placeholder="소환사 닉네임" maxlength="24"></div>' +
+    return '<div class="field"><label for="fNick">이름 (표시용) *</label><input id="fNick" type="text" value="' + esc(p.nickname || '') + '" placeholder="예: 홍길동 · 상밋" maxlength="24">' +
+        '<p class="hint-text" style="margin-top:5px">밸런싱 · 세트 · MVP 투표 · 기록 화면에는 이 이름만 보입니다.</p></div>' +
+      '<div class="field"><label for="fRiot">롤 닉네임#태그 <span class="hint-inline">(초대용 · 선택)</span></label>' +
+        '<input id="fRiot" type="text" value="' + esc(riotOf(p)) + '" placeholder="예: 닉네임#KR1" maxlength="40" autocomplete="off" autocapitalize="off" spellcheck="false">' +
+        '<p class="hint-text" style="margin-top:5px">게임 로비에서 초대할 때만 쓰는 값입니다. 비워 두어도 됩니다.</p></div>' +
       '<div class="fgrid">' +
       '<div class="field"><label for="fPeakTier">최고 티어</label><div class="fgrid" style="gap:6px">' + tierSelect('fPeakTier', p.peak_tier || 'SILVER') + divSelect('fPeakDiv', p.peak_div || 4) + '</div></div>' +
       '<div class="field"><label for="fCurTier">현재 티어</label><div class="fgrid" style="gap:6px">' + tierSelect('fCurTier', p.current_tier || 'SILVER') + divSelect('fCurDiv', p.current_div || 4) + '</div></div>' +
@@ -2804,10 +2852,13 @@
 
     q('#fSave').addEventListener('click', async () => {
       const nickname = q('#fNick').value.trim();
+      const riot = q('#fRiot').value.trim();
       const err = q('#fErr');
-      if (!nickname) { err.textContent = '닉네임을 입력하세요.'; return; }
+      if (!nickname) { err.textContent = '이름(표시용)을 입력하세요.'; return; }
       const dup = state.players.some(x => norm(x.nickname) === norm(nickname) && x.id !== p.id);
-      if (dup) { err.textContent = '이미 같은 닉네임의 선수가 있습니다.'; return; }
+      if (dup) { err.textContent = '이미 같은 이름의 선수가 있습니다.'; return; }
+      const riotErr = riotInputError(riot);
+      if (riotErr) { err.textContent = riotErr; return; }
 
       const peakTier = q('#fPeakTier').value;
       const curTier = q('#fCurTier').value;
@@ -2817,6 +2868,7 @@
 
       const row = {
         nickname: nickname,
+        riot_id: riot || null,
         peak_tier: peakTier,
         peak_div: DIVISIONAL.has(peakTier) ? Number(q('#fPeakDiv').value) : null,
         current_tier: curTier,
@@ -2831,14 +2883,19 @@
       }
 
       try {
+        let saved = null;
         if (isEdit) {
           if (!isAdmin()) { err.textContent = '선수 수정은 관리자 모드에서만 할 수 있습니다.'; return; }
-          await api.upsertPlayer(state.passcode, row);
+          saved = await api.upsertPlayer(state.passcode, row);
         } else {
-          await api.addPlayer(row);
+          saved = await api.addPlayer(row);
         }
         onDone();
         await loadData();
+        // 서버 패치 전이면 riot_id 칼럼이 없어 조용히 버려집니다 → 알려 줍니다.
+        if (riot && saved && typeof saved === 'object' && !('riot_id' in saved)) {
+          toast('롤 닉네임은 Supabase에서 patch-riot-id.sql 을 실행한 뒤에 저장됩니다.', 'err');
+        }
         toast(isEdit ? '선수 정보를 수정했습니다.' : '선수를 추가했습니다.', 'ok');
       } catch (e) {
         err.textContent = errMsg(e);
@@ -3073,6 +3130,12 @@
       case 'save-progress': saveSetProgress(); break;
       case 'go-mvp': setView('mvp'); break;
       case 'copy-draft': copyDraft(); break;
+      case 'copy-invite': copyInviteRiot(); break;
+      case 'copy-riot': {
+        const v = el.dataset.copy || '';
+        copyText(v).then(ok => toast(ok ? '복사했습니다: ' + v : '복사하지 못했습니다. 브라우저 권한을 확인해 주세요.', ok ? 'ok' : 'err'));
+        break;
+      }
       case 'copy-match': copyMatch(el.dataset.id); break;
       case 'swap-sides': swapSides(); break;
       case 'aff-add': addAffiliation(); break;
