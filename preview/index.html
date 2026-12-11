@@ -277,5 +277,22 @@
 <div class="toasts" id="toasts" aria-live="polite"></div>
 
 <noscript><p class="noscript">이 페이지는 JavaScript가 필요합니다.</p></noscript>
+<div id="__previewBar" style="position:fixed;left:8px;bottom:8px;z-index:99998;display:flex;gap:6px;font:12px/1.4 sans-serif">
+  <button id="__reset" style="padding:6px 10px;border-radius:8px;border:1px solid #888;background:#fff;color:#222;cursor:pointer">🧪 저장값 초기화</button>
+  <span id="__theme" style="padding:6px 8px;border-radius:8px;background:#fff;border:1px solid #888;color:#222"></span>
+</div>
+<script>
+  (function () {
+    var b = document.getElementById('__reset');
+    b.addEventListener('click', function () {
+      Object.keys(localStorage).forEach(function (k) {
+        if (k.indexOf('lolcustom.v1.') === 0) localStorage.removeItem(k);
+      });
+      location.reload();
+    });
+    var t = document.getElementById('__theme');
+    t.textContent = 'theme=' + String(localStorage.getItem('lolcustom.v1.theme'));
+  })();
+</script>
 </body>
 </html>
