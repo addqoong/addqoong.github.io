@@ -73,9 +73,13 @@ create table if not exists public.match_sets (
   blue_picks jsonb not null default '{}'::jsonb,   -- {TOP,JUNGLE,MID,ADC,SUPPORT}
   red_picks  jsonb not null default '{}'::jsonb,
   winner     text check (winner in ('blue','red')),
+  swap       boolean not null default false,       -- 이 세트에서 양 팀이 진영을 바꿔서 했는지
   created_at timestamptz not null default now(),
   unique (match_id, set_no)
 );
+
+-- 기존 DB에 swap 칼럼이 없을 때만 추가합니다.
+alter table public.match_sets add column if not exists swap boolean not null default false;
 
 create table if not exists public.mvp_votes (
   id                 uuid primary key default gen_random_uuid(),
@@ -505,14 +509,15 @@ begin
   for v_set in select value from jsonb_array_elements(p_payload->'sets') loop
     v_win := nullif(v_set->>'winner', '');
 
-    insert into public.match_sets (match_id, set_no, fear_mode, blue_picks, red_picks, winner)
+    insert into public.match_sets (match_id, set_no, fear_mode, blue_picks, red_picks, winner, swap)
     values (
       v_id,
       coalesce(nullif(v_set->>'set_no', '')::int, 1),
       coalesce(nullif(v_set->>'fear_mode', ''), nullif(p_payload->>'fear_mode', ''), 'fearless'),
       coalesce(v_set->'blue_picks', '{}'::jsonb),
       coalesce(v_set->'red_picks', '{}'::jsonb),
-      v_win
+      v_win,
+      coalesce((v_set->>'swap')::boolean, false)
     );
 
     if v_win = 'blue' then v_blue := v_blue + 1;

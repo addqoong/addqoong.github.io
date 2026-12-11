@@ -239,6 +239,15 @@ body.is-admin .admin-block{display:block !important}
 }
 .pos-tag.sub{color:var(--muted)}
 
+/* position icons */
+.pos-ico{display:inline-block;vertical-align:-2px;flex:none;opacity:.9}
+.pos-tag{display:inline-flex;align-items:center;gap:4px}
+.pcard .meta .pos-tag .pos-ico{width:12px;height:12px}
+.tr .pos{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.tr .pos .pos-ico{width:13px;height:13px}
+.pos-sep{color:#4a5b7d;font-weight:700}
+.pin-name .pos-ico,.wait-name .pos-ico{color:var(--blue-soft)}
+
 /* ---------- 소속 (affiliation) ---------- */
 .aff-filter{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:12px}
 .aff-filter-label{font-size:11.5px;font-weight:800;color:var(--muted);margin-right:2px}
@@ -358,10 +367,12 @@ input[type=range]::-moz-range-thumb{
 
 /* position chip */
 .pchip{
-  width:42px;flex:none;text-align:center;font-size:10.5px;font-weight:800;
-  padding:2px 0;border-radius:6px;background:rgba(255,255,255,.06);
+  width:auto;min-width:52px;flex:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;
+  font-size:10.5px;font-weight:800;white-space:nowrap;
+  padding:2px 6px;border-radius:6px;background:rgba(255,255,255,.06);
   color:var(--text-dim);border:1px solid rgba(255,255,255,.06);
 }
+.pchip .pos-ico{width:12px;height:12px}
 .pchip.blue{color:var(--blue-soft);background:rgba(61,123,255,.14);border-color:rgba(61,123,255,.28)}
 .pchip.red{color:var(--red-soft);background:rgba(255,61,104,.13);border-color:rgba(255,61,104,.28)}
 
@@ -518,6 +529,8 @@ input[type=date]:focus,input[type=text]:focus,input[type=password]:focus{outline
 .hset .picks{display:flex;flex-direction:column;gap:3px;color:var(--muted)}
 .hset .picks .hpick{display:inline-flex;align-items:center;gap:4px}
 .hset .picks .hpick img{width:17px;height:17px;border-radius:4px}
+.hset .picks .hpick b{display:inline-flex;align-items:center;gap:3px;color:var(--text-dim);font-weight:600}
+.hset .picks .hpick .pos-ico{width:12px;height:12px}
 .hset .picks b{color:var(--text-dim);font-weight:600}
 .hset .res{text-align:right;font-weight:800;font-size:11.5px}
 .hset .res.blue{color:var(--blue-soft)} .hset .res.red{color:var(--red-soft)}
@@ -618,7 +631,8 @@ input[type=date]:focus,input[type=text]:focus,input[type=password]:focus{outline
 .scteam.red h5{color:var(--red-soft)}
 .scteam ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:3px}
 .scteam li{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-dim);min-width:0}
-.scteam li .p{flex:none;width:30px;font-size:10.5px;color:var(--muted)}
+.scteam li .p{flex:none;display:inline-flex;align-items:center;gap:3px;font-size:10.5px;color:var(--muted);min-width:34px}
+.scteam li .p .pos-ico{width:12px;height:12px}
 .scteam li b{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .scteam li .ch{margin-left:auto;flex:none;display:inline-flex;align-items:center;gap:4px;font-size:10.5px;color:var(--muted)}
 .scteam li .ch img{width:18px;height:18px;border-radius:4px}
@@ -736,6 +750,63 @@ input[type=date]:focus,input[type=text]:focus,input[type=password]:focus{outline
 .howto ul{margin:0;padding:0 24px 16px 34px;color:var(--muted);font-size:12.5px;line-height:1.75}
 .howto li{margin-bottom:4px}
 .howto b{color:var(--text-dim)}
+
+/* ---------- 고정 핀 ---------- */
+.pin-panel{margin-top:14px;border:1px solid var(--line);border-radius:14px;background:rgba(10,15,26,.6);padding:12px 14px}
+.pin-panel:empty{display:none}
+.pin-head{font-size:12px;font-weight:800;color:var(--text-dim);margin-bottom:8px;display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+.pin-head span{font-size:11px;font-weight:600;color:var(--muted)}
+.pin-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:5px 0;border-top:1px dashed rgba(255,255,255,.05)}
+.pin-row:first-of-type{border-top:none}
+.pin-name{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;font-weight:700;min-width:112px}
+.pin-seg{display:inline-flex;background:#0d1424;border:1px solid var(--line-2);border-radius:10px;padding:2px;gap:2px}
+.pin-btn{border:none;background:transparent;color:var(--muted);font-size:11.5px;font-weight:700;padding:5px 9px;border-radius:8px;cursor:pointer;transition:.15s}
+.pin-btn:hover{color:var(--text)}
+.pin-btn.blue.on{background:rgba(61,123,255,.28);color:#dbe9ff}
+.pin-btn.red.on{background:rgba(255,61,104,.26);color:#ffd9e1}
+.pin-btn.free.on{background:rgba(255,255,255,.1);color:var(--text)}
+.pin-pos{font-size:11.5px;padding:5px 8px;border-radius:9px}
+
+/* ---------- 대기 / 관전 ---------- */
+.wait-panel{margin-top:14px;border:1px dashed rgba(255,200,87,.32);border-radius:14px;background:rgba(255,200,87,.04);padding:12px 14px}
+.wait-panel:empty{display:none}
+.wait-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;font-size:12.5px;font-weight:800;color:var(--gold);margin-bottom:8px}
+.wait-head span{font-size:11px;font-weight:700;color:var(--muted)}
+.wait-head em{font-style:normal;font-size:11px;font-weight:600;color:var(--muted)}
+.wait-list{display:flex;flex-direction:column;gap:4px}
+.wait-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:5px 0;border-top:1px dashed rgba(255,255,255,.05)}
+.wait-row:first-child{border-top:none}
+.wait-row.marked{background:rgba(255,200,87,.07);border-radius:8px;padding-left:8px;padding-right:8px}
+.wait-name{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;font-weight:700;min-width:112px}
+.wait-meta{font-size:11px;color:var(--muted);flex:1;min-width:90px}
+
+/* ---------- 소속 랭킹 · 듀오 · 천적 ---------- */
+.lb-board{border:1px solid var(--line);border-radius:16px;background:linear-gradient(180deg,rgba(20,28,47,.85),rgba(10,15,26,.9));padding:12px 14px;margin-bottom:14px}
+.lb-head{font-size:12.5px;font-weight:800;color:var(--text-dim);margin-bottom:10px;display:flex;gap:8px;align-items:baseline}
+.lb-head span{font-size:11px;font-weight:700;color:#c9aaff;background:rgba(160,107,255,.12);border:1px solid rgba(160,107,255,.28);padding:1px 8px;border-radius:999px}
+.lb-cards{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(148px,1fr))}
+.lb-card{border:1px solid var(--line);border-radius:12px;padding:9px 11px;background:#0c1322;display:flex;flex-direction:column;gap:2px;min-width:0}
+.lb-card.gold{border-color:rgba(255,200,87,.4);background:linear-gradient(160deg,rgba(255,200,87,.1),#0c1322)}
+.lb-card .lb-t{font-size:10.5px;font-weight:800;color:var(--muted)}
+.lb-card b{font-size:13.5px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lb-card .lb-s{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+
+/* ---------- 세트 진영 도구 ---------- */
+.board-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:space-between;margin-bottom:8px}
+.bt-info{font-size:12px;color:var(--muted)}
+.bt-info b{color:var(--text-dim)}
+.swapped{font-size:10.5px;font-weight:800;color:var(--gold);background:rgba(255,200,87,.12);border:1px solid rgba(255,200,87,.3);padding:1px 7px;border-radius:999px}
+.swapbadge{font-size:10px}
+
+/* ---------- 포지션 칩 (등록 폼) ---------- */
+.pos-chips{display:flex;flex-wrap:wrap;gap:6px}
+.pos-chip{
+  display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:700;cursor:pointer;
+  border:1px solid var(--line-2);background:rgba(255,255,255,.03);color:var(--muted);
+  padding:7px 11px;border-radius:10px;transition:.15s;
+}
+.pos-chip:hover{color:var(--text);border-color:#3a4d70}
+.pos-chip.on{color:#fff;border-color:rgba(99,164,255,.55);background:rgba(61,123,255,.18)}
 
 /* ---------- responsive ---------- */
 @media (max-width:980px){

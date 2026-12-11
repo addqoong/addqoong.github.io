@@ -3,10 +3,10 @@
 --  · 선수 소속(affiliations 테이블 + players.affiliations 배열, 한 선수가 여러 소속 가능)
 --  · 누구나 선수 추가 (add_player_public)
 --  · 세트별 MVP 투표 (mvp_votes · vote_set_mvp · list_mvp_tally)
+--  · 세트별 진영 교체 (match_sets.swap)
 --
 --  이미 쓰고 있는 DB에 그대로 실행하면 됩니다.
---  matches / match_sets / app_settings 데이터는 건드리지 않습니다.
---  여러 번 실행해도 안전합니다.
+--  기존 데이터는 건드리지 않습니다. 여러 번 실행해도 안전합니다.
 --
 --  Supabase 대시보드 → SQL Editor → 아래 전체 붙여넣고 RUN.
 -- ============================================================
@@ -35,7 +35,7 @@ revoke all on public.affiliations from anon, authenticated;
 grant select on public.affiliations to anon, authenticated;
 
 -- ------------------------------------------------------------
--- 2) 세트별 MVP 투표 테이블
+-- 2) 세트별 MVP 투표 테이블 + 진영 교체 칼럼
 -- ------------------------------------------------------------
 create table if not exists public.mvp_votes (
   id                 uuid primary key default gen_random_uuid(),
@@ -56,14 +56,17 @@ create policy "mvp_votes public read" on public.mvp_votes
   for select to anon, authenticated using (true);
 
 -- 투표자 토큰(voter_token)은 API로 읽을 수 없게 컬럼 단위로만 공개합니다.
--- (토큰을 알면 남의 표를 바꿀 수 있으니 노출하면 안 됩니다.)
 revoke all on public.mvp_votes from anon, authenticated;
 grant select (id, set_id, candidate_nickname, created_at) on public.mvp_votes to anon, authenticated;
 
+-- 세트마다 블루/레드 진영을 바꿔 진행할 수 있습니다.
+alter table public.match_sets add column if not exists swap boolean not null default false;
+
 -- ------------------------------------------------------------
 -- 3) 함수
---    · upsert_player / add_player_public : 소속 배열(affiliations) 저장
+--    · upsert_player / add_player_public : 소속 배열 저장
 --    · add_affiliation / delete_affiliation : 소속 관리(관리자 전용)
+--    · save_match : 세트별 swap(진영 교체) 저장
 --    · vote_set_mvp / list_mvp_tally : 세트 MVP 투표(누구나)
 -- ------------------------------------------------------------
 create or replace function public.upsert_player(p_passcode text, p_player jsonb)
@@ -284,6 +287,61 @@ begin
 end;
 $$;
 
+create or replace function public.save_match(p_passcode text, p_payload jsonb)
+returns uuid
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_id    uuid;
+  v_blue  int := 0;
+  v_red   int := 0;
+  v_set   jsonb;
+  v_win   text;
+begin
+  if not public._check_admin(p_passcode) then
+    raise exception '관리자 암호가 올바르지 않습니다.' using errcode = '42501';
+  end if;
+  if jsonb_typeof(coalesce(p_payload->'sets', 'null'::jsonb)) is distinct from 'array'
+     or jsonb_array_length(coalesce(p_payload->'sets', '[]'::jsonb)) = 0 then
+    raise exception '세트 기록이 없습니다.';
+  end if;
+
+  insert into public.matches (played_on, blue_team, red_team, note)
+  values (
+    coalesce(nullif(p_payload->>'played_on', '')::date, current_date),
+    coalesce(p_payload->'blue_team', '[]'::jsonb),
+    coalesce(p_payload->'red_team', '[]'::jsonb),
+    nullif(p_payload->>'note', '')
+  )
+  returning id into v_id;
+
+  for v_set in select value from jsonb_array_elements(p_payload->'sets') loop
+    v_win := nullif(v_set->>'winner', '');
+
+    insert into public.match_sets (match_id, set_no, fear_mode, blue_picks, red_picks, winner, swap)
+    values (
+      v_id,
+      coalesce(nullif(v_set->>'set_no', '')::int, 1),
+      coalesce(nullif(v_set->>'fear_mode', ''), nullif(p_payload->>'fear_mode', ''), 'fearless'),
+      coalesce(v_set->'blue_picks', '{}'::jsonb),
+      coalesce(v_set->'red_picks', '{}'::jsonb),
+      v_win,
+      coalesce((v_set->>'swap')::boolean, false)
+    );
+
+    if v_win = 'blue' then v_blue := v_blue + 1;
+    elsif v_win = 'red' then v_red := v_red + 1;
+    end if;
+  end loop;
+
+  update public.matches set blue_score = v_blue, red_score = v_red where id = v_id;
+
+  return v_id;
+end;
+$$;
+
 create or replace function public.vote_set_mvp(p_set_id uuid, p_nickname text, p_voter_token text)
 returns text
 language plpgsql
@@ -350,5 +408,6 @@ grant execute on function public.upsert_player(text, jsonb)      to anon, authen
 grant execute on function public.add_player_public(jsonb)        to anon, authenticated;
 grant execute on function public.add_affiliation(text, text)     to anon, authenticated;
 grant execute on function public.delete_affiliation(text, text)  to anon, authenticated;
+grant execute on function public.save_match(text, jsonb)         to anon, authenticated;
 grant execute on function public.vote_set_mvp(uuid, text, text)  to anon, authenticated;
 grant execute on function public.list_mvp_tally()                to anon, authenticated;
