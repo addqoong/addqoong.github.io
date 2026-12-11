@@ -602,7 +602,9 @@ input[type=date]:focus,input[type=text]:focus,input[type=password]:focus{outline
 .tr:first-child{border-top:none}
 .tr.th{background:var(--w03);font-size:11px;letter-spacing:.04em;color:var(--muted);font-weight:700}
 .tr:not(.th):hover{background:var(--w025)}
-body:not(.is-admin) .tr{grid-template-columns:1.4fr .9fr .9fr .8fr .7fr .7fr .55fr 1.3fr}
+@media (min-width:821px){
+  body:not(.is-admin) .tr{grid-template-columns:1.4fr .9fr .9fr .8fr .7fr .7fr .55fr 1.3fr}
+}
 .tr .nick{font-weight:700;font-size:13.5px;display:flex;align-items:center;gap:7px;min-width:0}
 .tr .nick .av{width:26px;height:26px;border-radius:8px;background:var(--g-avatar);display:grid;place-items:center;font-size:12px;font-weight:800;color:var(--text-dim);flex:none}
 .tr .nick span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -1097,6 +1099,8 @@ body:not(.is-admin) .tr{grid-template-columns:1.4fr .9fr .9fr .8fr .7fr .7fr .55
 .hmeta{display:flex;align-items:center;gap:8px;padding:11px 16px 0;flex-wrap:wrap}
 .hmeta-note{font-size:11.5px;color:var(--muted);font-weight:600}
 .hsets-list{border-top:1px dashed var(--w05);margin-top:11px}
+.hsets-list .hset-wrap:first-child{border-top:none}
+.hdetail-inner{padding-bottom:6px}
 .hdetail-empty{font-size:12px;color:var(--muted);padding:2px 16px 12px;margin:0}
 
 /* ---------- MVP: 가장 최근 세트 1개 + 10분 제한 ---------- */
