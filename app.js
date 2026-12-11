@@ -1093,12 +1093,14 @@
       state.admin = false;
       state.passcode = '';
       try { sessionStorage.removeItem(LS + 'pass'); } catch (e) {}
+      if (!USE_REMOTE) lsSet('localAdmin', false);
       renderAll();
       toast('구경 모드로 전환했습니다.');
       return;
     }
     if (!USE_REMOTE) {
       state.admin = true;
+      lsSet('localAdmin', true);
       renderAll();
       toast('로컬 미리보기 — 이 브라우저에만 저장됩니다.', 'ok');
       return;
@@ -1533,6 +1535,7 @@
     if (window.supabase && window.supabase.version) console.info('supabase-js', window.supabase.version);
     restoreDraft();
     bindEvents();
+    if (!USE_REMOTE && lsGet('localAdmin', false)) state.admin = true;
 
     // 무게 슬라이더 초기 표시
     const w = $('#weightInput');
