@@ -556,17 +556,25 @@
       }
     }
 
+    // 앞 세트 누적: 우리 팀 / 상대 팀 각각 가장 이른 세트 번호를 모음
+    let selfSet = null, oppSet = null;
     for (let i = 0; i < setIdx; i++) {
       const prev = d.sets[i];
       for (const sd of ['blue', 'red']) {
         for (const pos of POS_KEYS) {
           if (prev[sd + '_picks'][pos] !== champ) continue;
-          if (d.mode === 'hard') return { blocked: true, reason: 'Set ' + prev.set_no + ' 사용' };
-          if (sd === side) return { blocked: true, reason: 'Set ' + prev.set_no + ' 우리 팀 사용' };
-          return { blocked: false, note: 'Set ' + prev.set_no + ' 상대 사용' };
+          if (sd === side) { if (selfSet == null) selfSet = prev.set_no; }
+          else if (oppSet == null) oppSet = prev.set_no;
         }
       }
     }
+    if (d.mode === 'hard') {
+      if (selfSet != null) return { blocked: true, reason: 'Set ' + selfSet + ' 사용' };
+      if (oppSet != null) return { blocked: true, reason: 'Set ' + oppSet + ' 사용' };
+      return { blocked: false };
+    }
+    if (selfSet != null) return { blocked: true, reason: 'Set ' + selfSet + ' 우리 팀 사용' };
+    if (oppSet != null) return { blocked: false, note: 'Set ' + oppSet + ' 상대 사용' };
     return { blocked: false };
   }
 
@@ -855,10 +863,21 @@
   function renderAll() {
     state.stats = computeStats();
     renderHeader();
+    renderLoadError();
     renderBalance();
     renderDraft();
     renderHistory();
     renderPlayers();
+  }
+
+  function renderLoadError() {
+    const box = $('#loadError');
+    if (!box) return;
+    if (!state.loadError) { box.hidden = true; box.innerHTML = ''; return; }
+    box.hidden = false;
+    box.innerHTML = '<span>\u26a0\ufe0f</span><div><b>Supabase에서 데이터를 불러오지 못했습니다.</b><br>' +
+      esc(String(state.loadError)) +
+      '<br>프로젝트 SQL Editor에서 <code>schema.sql</code> 전체를 실행했는지 확인해 주세요.</div>';
   }
 
   /* ---------------------------------------------------------
@@ -1131,7 +1150,7 @@
     renderBalance();
   }
 
-  function runBalance() {
+  function runBalance(scroll) {
     if (state.selected.size !== 10) { toast('10명을 선택하세요.', 'err'); return; }
     const players = [];
     state.selected.forEach(id => {
@@ -1141,8 +1160,10 @@
     if (players.length !== 10) { toast('선수 정보를 다시 불러와 주세요.', 'err'); return; }
     state.results = computeSplits(players, state.weight);
     renderResults();
-    const el = $('#balanceResults');
-    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (scroll !== false) {
+      const el = $('#balanceResults');
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
   }
 
   function applyResult(idx) {
@@ -1402,6 +1423,8 @@
     }));
     lsSet('players', rows);
     state.players = rows;
+    state.selected.clear();
+    state.results = null;
     renderAll();
     toast('예시 선수 ' + rows.length + '명을 넣었습니다. (이 브라우저에만)', 'ok');
   }
@@ -1486,12 +1509,12 @@
         state.weight = Number(w.value) / 100;
         $('#weightLabel').textContent = '최고 ' + Math.round((1 - state.weight) * 100) + '% · 현재 ' + Math.round(state.weight * 100) + '%';
         renderPool();
-        if (state.results) renderResults();
+        if (state.results) runBalance(false);
       });
     }
 
     const run = $('#runBalance');
-    if (run) run.addEventListener('click', runBalance);
+    if (run) run.addEventListener('click', () => runBalance(true));
 
     const sort = $('#playerSort');
     if (sort) sort.addEventListener('change', () => { state.playerSort = sort.value; renderPlayers(); });
