@@ -265,7 +265,7 @@ input[type=range]::-moz-range-thumb{
 .weight-scale{display:flex;justify-content:space-between;font-size:10.5px;color:#61718e;margin-top:6px}
 
 /* ---------- results ---------- */
-.results{display:grid;gap:16px}
+.results{display:grid;gap:16px;scroll-margin-top:86px}
 .results-head{display:flex;align-items:center;gap:10px;margin-bottom:2px}
 .results-head h2{font-size:16px;font-weight:800}
 .results-head .sub{font-size:12px;color:var(--muted)}
@@ -401,7 +401,7 @@ input[type=date]:focus,input[type=text]:focus,input[type=password]:focus{outline
 .side-col h4{display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:800;letter-spacing:.08em;margin-bottom:10px}
 .side-col.blue h4{color:var(--blue-soft)} .side-col.red h4{color:var(--red-soft)}
 .pick-row{display:flex;align-items:center;gap:8px;padding:5px 0}
-.pick-info{width:74px;flex:none;min-width:0}
+.pick-info{width:82px;flex:none;min-width:0}
 .pick-info b{display:block;font-size:12.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pick-info small{display:block;font-size:10px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .champ-btn{
@@ -420,7 +420,7 @@ input[type=date]:focus,input[type=text]:focus,input[type=password]:focus{outline
 .vs-col{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:12px 6px;border-left:1px solid var(--line);border-right:1px solid var(--line);background:rgba(0,0,0,.24)}
 .vs-col .label{font-size:10px;font-weight:900;letter-spacing:.16em;color:#4a5b7d}
 .vs-col .score{font-variant-numeric:tabular-nums;font-size:22px;font-weight:900;letter-spacing:.02em}
-.vs-col .score .b{color:var(--blue-soft)} .vs-col .score .r{color:var(--red-soft)} .vs-col .score .c{color:#3d4a66}
+.vs-col .score .b{color:var(--blue-soft)} .vs-col .score .r{color:var(--red-soft)} .vs-col .score .c{color:#5f7296;padding:0 3px}
 .vs-col .state{font-size:10.5px;color:var(--muted);text-align:center;line-height:1.4}
 
 .set-foot{display:grid;grid-template-columns:1fr auto 1fr;gap:10px;align-items:center;padding:12px 14px;border-top:1px solid var(--line);background:rgba(0,0,0,.2)}
@@ -457,8 +457,8 @@ input[type=date]:focus,input[type=text]:focus,input[type=password]:focus{outline
 }
 .hhead{display:flex;align-items:center;gap:12px;padding:12px 16px;flex-wrap:wrap;border-bottom:1px solid var(--line)}
 .hdate{font-size:13px;font-weight:800;font-variant-numeric:tabular-nums}
-.hscore{font-variant-numeric:tabular-nums;font-weight:900;font-size:15px}
-.hscore .b{color:var(--blue-soft)} .hscore .r{color:var(--red-soft)} .hscore .c{color:#3d4a66}
+.hscore{font-variant-numeric:tabular-nums;font-weight:900;font-size:15px;padding:2px 10px;border-radius:8px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.06)}
+.hscore .b{color:var(--blue-soft)} .hscore .r{color:var(--red-soft)} .hscore .c{color:#7d8ba8;padding:0 2px}
 .hmode{font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(160,107,255,.13);color:#c9aaff;border:1px solid rgba(160,107,255,.25)}
 .hmode.hard{background:rgba(255,61,104,.1);color:var(--red-soft);border-color:rgba(255,61,104,.25)}
 .hhead .grow{flex:1}
@@ -470,6 +470,7 @@ input[type=date]:focus,input[type=text]:focus,input[type=password]:focus{outline
 .hbody .col ul{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px 12px}
 .hbody .col li{font-size:12.5px;color:var(--text-dim);display:flex;align-items:center;gap:5px}
 .hbody .col li span{color:var(--muted);font-size:10.5px}
+.hbody .col li span::before{content:"· ";opacity:.6}
 .hsets{border-top:1px solid var(--line)}
 .hsets summary{
   cursor:pointer;padding:10px 16px;font-size:12.5px;color:var(--muted);
@@ -487,7 +488,7 @@ input[type=date]:focus,input[type=text]:focus,input[type=password]:focus{outline
 
 /* ---------- players table ---------- */
 .table{border:1px solid var(--line);border-radius:16px;overflow:hidden;background:rgba(12,17,30,.8)}
-.tr{display:grid;grid-template-columns:1.4fr .9fr .9fr .8fr .7fr .7fr 1.4fr auto;gap:10px;align-items:center;padding:11px 16px;border-top:1px solid var(--line)}
+.tr{display:grid;grid-template-columns:1.4fr .9fr .9fr .8fr .7fr .7fr 1.4fr 96px;gap:10px;align-items:center;padding:11px 16px;border-top:1px solid var(--line)}
 .tr:first-child{border-top:none}
 .tr.th{background:rgba(255,255,255,.03);font-size:11px;letter-spacing:.04em;color:var(--muted);font-weight:700}
 .tr:not(.th):hover{background:rgba(255,255,255,.025)}

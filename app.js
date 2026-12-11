@@ -426,7 +426,7 @@
         (p.sub_pos ? '<span class="pos-tag sub">' + esc(POS_KO[p.sub_pos]) + '</span>' : '') +
         '<span class="pos-tag sub">' + score.toFixed(1) + 'p</span>' +
         '</span></span>' +
-        '<span class="check">✓</span>' +
+        '<span class="check" aria-hidden="true">✓</span>' +
         '</button>';
     }).join('');
   }
