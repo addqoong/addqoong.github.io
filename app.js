@@ -1,0 +1,1528 @@
+/* ============================================================
+   LOL CUSTOM — 롤 내전 밸런서
+   밸런싱 · 피어리스 세트 기록 · 전적
+   ============================================================ */
+(function () {
+  'use strict';
+
+  /* ---------------------------------------------------------
+     1. 상수
+     --------------------------------------------------------- */
+  const POSITIONS = [
+    { key: 'TOP', ko: '탑' },
+    { key: 'JUNGLE', ko: '정글' },
+    { key: 'MID', ko: '미드' },
+    { key: 'ADC', ko: '원딜' },
+    { key: 'SUPPORT', ko: '서폿' }
+  ];
+  const POS_KEYS = POSITIONS.map(p => p.key);
+  const POS_KO = POSITIONS.reduce((a, p) => (a[p.key] = p.ko, a), {});
+
+  const TIERS = [
+    { key: 'IRON', ko: '아이언', cls: 'iron' },
+    { key: 'BRONZE', ko: '브론즈', cls: 'bronze' },
+    { key: 'SILVER', ko: '실버', cls: 'silver' },
+    { key: 'GOLD', ko: '골드', cls: 'gold' },
+    { key: 'PLATINUM', ko: '플래티넘', cls: 'platinum' },
+    { key: 'EMERALD', ko: '에메랄드', cls: 'emerald' },
+    { key: 'DIAMOND', ko: '다이아몬드', cls: 'diamond' },
+    { key: 'MASTER', ko: '마스터', cls: 'master' },
+    { key: 'GRANDMASTER', ko: '그랜드마스터', cls: 'grandmaster' },
+    { key: 'CHALLENGER', ko: '챌린저', cls: 'challenger' }
+  ];
+  const TIER_MAP = {};
+  TIERS.forEach((t, i) => { TIER_MAP[t.key] = Object.assign({}, t, { idx: i }); });
+  const DIVISIONAL = new Set(['IRON', 'BRONZE', 'SILVER', 'GOLD', 'PLATINUM', 'EMERALD', 'DIAMOND']);
+  const TOP_TIER_PTS = { MASTER: 32, GRANDMASTER: 36, CHALLENGER: 40 };
+
+  const FIT_PENALTY = { main: 0, sub: 1.5, off: 3.5 };
+  const FIT_LABEL = { main: '주', sub: '부', off: '비주' };
+
+  const DD = 'https://ddragon.leagueoflegends.com/cdn/16.20.1/img/champion/';
+  const CHAMPS = Array.isArray(window.CHAMPIONS) ? window.CHAMPIONS : [];
+  const CHAMP_BY_KO = new Map(CHAMPS.map(c => [c.ko, c]));
+  const CHAMP_INDEX = CHAMPS.map(c => ({
+    ko: c.ko, en: c.en, roles: c.roles || [],
+    key: norm(c.ko + ' ' + c.en)
+  }));
+
+  const LS = 'lolcustom.v1.';
+
+  /* ---------------------------------------------------------
+     2. 유틸
+     --------------------------------------------------------- */
+  function $(sel, root) { return (root || document).querySelector(sel); }
+  function $$(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
+  function norm(s) { return String(s || '').toLowerCase().replace(/\s+/g, ''); }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, c => (
+      { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+    ));
+  }
+  function pad2(n) { return String(n).padStart(2, '0'); }
+  function todayISO() {
+    const d = new Date();
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+  }
+  function fmtDate(iso) {
+    if (!iso) return '-';
+    const p = String(iso).slice(0, 10).split('-');
+    return p.length === 3 ? p[0] + '.' + p[1] + '.' + p[2] : iso;
+  }
+  function uid() {
+    return 'lc_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  }
+  function clampInt(v, lo, hi) {
+    const n = parseInt(v, 10);
+    if (isNaN(n)) return null;
+    return Math.min(hi, Math.max(lo, n));
+  }
+  function tierPoints(tier, div) {
+    const t = TIER_MAP[tier];
+    if (!t) return 8;
+    if (t.idx <= 6) {
+      const d = clampInt(div, 1, 4) || 4;
+      return t.idx * 4 + (4 - d) + 1;   // 아이언4 = 1 ... 다이아1 = 28
+    }
+    return TOP_TIER_PTS[tier] || 32;
+  }
+  function tierLabel(tier, div) {
+    const t = TIER_MAP[tier];
+    if (!t) return '-';
+    const d = DIVISIONAL.has(tier) ? clampInt(div, 1, 4) : null;
+    return d ? t.ko + ' ' + d : t.ko;
+  }
+  function tierClass(tier) { return TIER_MAP[tier] ? 't-' + TIER_MAP[tier].cls : ''; }
+  function playerScore(p, w) {
+    const cur = tierPoints(p.current_tier, p.current_div);
+    const peak = tierPoints(p.peak_tier, p.peak_div);
+    return cur * w + peak * (1 - w);
+  }
+  function fitOf(p, pos) {
+    if (p.main_pos === pos) return 'main';
+    if (p.sub_pos === pos) return 'sub';
+    return 'off';
+  }
+  function champImg(ko, cls) {
+    const c = CHAMP_BY_KO.get(ko);
+    if (!c) return '';
+    return '<img src="' + DD + encodeURIComponent(c.en) + '.png" alt="" loading="lazy" class="' + (cls || '') + '" onerror="this.style.visibility=\'hidden\'">';
+  }
+  function champChip(ko) {
+    return '<span class="mini-champ">' + champImg(ko) + esc(ko) + '</span>';
+  }
+
+  /* ---------------------------------------------------------
+     3. 저장소 · API (로컬 ↔ Supabase)
+     --------------------------------------------------------- */
+  const CFG = window.APP_CONFIG || {};
+  const REMOTE = !!(CFG.SUPABASE_URL && /^https?:\/\//.test(CFG.SUPABASE_URL) && CFG.SUPABASE_ANON_KEY && window.supabase);
+  let sb = null;
+  if (REMOTE) {
+    try { sb = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY); }
+    catch (e) { console.warn('Supabase 초기화 실패', e); }
+  }
+  const USE_REMOTE = !!(REMOTE && sb);
+
+  function lsGet(k, def) {
+    try {
+      const v = localStorage.getItem(LS + k);
+      return v == null ? def : JSON.parse(v);
+    } catch (e) { return def; }
+  }
+  function lsSet(k, v) {
+    try { localStorage.setItem(LS + k, JSON.stringify(v)); } catch (e) { /* 저장 불가 */ }
+  }
+
+  const localApi = {
+    async listPlayers() { return lsGet('players', []); },
+    async listMatches() { return lsGet('matches', []); },
+    async verifyAdmin() { return true; },
+    async adminConfigured() { return false; },
+    async upsertPlayer(_pass, p) {
+      const list = lsGet('players', []);
+      const i = list.findIndex(x => p.id && x.id === p.id);
+      const base = i >= 0 ? list[i] : { id: uid(), created_at: new Date().toISOString() };
+      const row = Object.assign({}, base, p, { id: base.id, created_at: base.created_at });
+      if (i >= 0) list[i] = row;
+      else list.push(row);
+      lsSet('players', list);
+      return row;
+    },
+    async deletePlayer(_pass, id) {
+      lsSet('players', lsGet('players', []).filter(x => x.id !== id));
+    },
+    async saveMatch(_pass, payload) {
+      const list = lsGet('matches', []);
+      const blue = payload.sets.filter(s => s.winner === 'blue').length;
+      const red = payload.sets.filter(s => s.winner === 'red').length;
+      const row = Object.assign({}, payload, {
+        id: uid(), blue_score: blue, red_score: red, created_at: new Date().toISOString()
+      });
+      list.unshift(row);
+      lsSet('matches', list);
+      return row.id;
+    },
+    async deleteMatch(_pass, id) {
+      lsSet('matches', lsGet('matches', []).filter(x => x.id !== id));
+    }
+  };
+
+  const remoteApi = {
+    async listPlayers() {
+      const res = await sb.from('players').select('*').order('created_at', { ascending: true });
+      if (res.error) throw res.error;
+      return res.data || [];
+    },
+    async listMatches() {
+      const res = await sb.from('matches')
+        .select('*, match_sets(*)')
+        .order('played_on', { ascending: false })
+        .order('created_at', { ascending: false });
+      if (res.error) throw res.error;
+      return (res.data || []).map(m => ({
+        id: m.id,
+        played_on: m.played_on,
+        note: m.note,
+        blue_team: m.blue_team || [],
+        red_team: m.red_team || [],
+        blue_score: m.blue_score,
+        red_score: m.red_score,
+        created_at: m.created_at,
+        sets: (m.match_sets || []).slice().sort((a, b) => a.set_no - b.set_no).map(s => ({
+          set_no: s.set_no,
+          fear_mode: s.fear_mode,
+          blue_picks: s.blue_picks || {},
+          red_picks: s.red_picks || {},
+          winner: s.winner
+        }))
+      }));
+    },
+    async verifyAdmin(pass) {
+      const res = await sb.rpc('verify_admin', { p_passcode: pass });
+      if (res.error) throw res.error;
+      return !!res.data;
+    },
+    async adminConfigured() {
+      const res = await sb.rpc('admin_configured');
+      if (res.error) throw res.error;
+      return !!res.data;
+    },
+    async upsertPlayer(pass, p) {
+      const res = await sb.rpc('upsert_player', { p_passcode: pass, p_player: p });
+      if (res.error) throw res.error;
+      return res.data;
+    },
+    async deletePlayer(pass, id) {
+      const res = await sb.rpc('delete_player', { p_passcode: pass, p_id: id });
+      if (res.error) throw res.error;
+    },
+    async saveMatch(pass, payload) {
+      const res = await sb.rpc('save_match', { p_passcode: pass, p_payload: payload });
+      if (res.error) throw res.error;
+      return res.data;
+    },
+    async deleteMatch(pass, id) {
+      const res = await sb.rpc('delete_match', { p_passcode: pass, p_id: id });
+      if (res.error) throw res.error;
+    }
+  };
+
+  const api = USE_REMOTE ? remoteApi : localApi;
+
+  /* ---------------------------------------------------------
+     4. 상태
+     --------------------------------------------------------- */
+  const state = {
+    view: 'balance',
+    players: [],
+    matches: [],
+    selected: new Set(),
+    weight: 0.5,
+    results: null,
+    draft: null,
+    activeSet: 0,
+    admin: false,
+    passcode: '',
+    loading: true,
+    loadError: '',
+    playerSort: 'score',
+    stats: new Map()
+  };
+
+  function saveDraft() { lsSet('draft', state.draft); }
+  function restoreDraft() {
+    const d = lsGet('draft', null);
+    if (d && Array.isArray(d.blue) && Array.isArray(d.red) && Array.isArray(d.sets) && d.sets.length) {
+      state.draft = d;
+    }
+  }
+
+  /* ---------------------------------------------------------
+     5. 계산 — 밸런싱
+     --------------------------------------------------------- */
+  function bestAssignment(team) {
+    // team: [{p, score}] (5명). 포지션 배치 120가지를 모두 보고 손실이 최소인 배치 선택.
+    let best = null;
+    for (let a = 0; a < 5; a++) {
+      for (let b = 0; b < 5; b++) {
+        if (b === a) continue;
+        for (let c = 0; c < 5; c++) {
+          if (c === a || c === b) continue;
+          for (let d = 0; d < 5; d++) {
+            if (d === a || d === b || d === c) continue;
+            const e = 10 - a - b - c - d;
+            const perm = [a, b, c, d, e];
+            let pen = 0;
+            for (let i = 0; i < 5; i++) {
+              pen += FIT_PENALTY[fitOf(team[i].p, POS_KEYS[perm[i]])];
+            }
+            if (!best || pen < best.pen - 1e-9) best = { perm: perm.slice(), pen: pen };
+          }
+        }
+      }
+    }
+    const assign = best.perm.map((posIdx, i) => {
+      const pos = POS_KEYS[posIdx];
+      const fit = fitOf(team[i].p, pos);
+      return { p: team[i].p, score: team[i].score, pos: pos, fit: fit, pen: FIT_PENALTY[fit] };
+    });
+    const rawSum = assign.reduce((s, x) => s + x.score, 0);
+    const strength = (rawSum - best.pen) / 5;
+    return { assign: assign, penalty: best.pen, strength: strength, rawAvg: rawSum / 5 };
+  }
+
+  function computeSplits(players, w) {
+    const scored = players.map(p => ({ p: p, score: playerScore(p, w) }));
+    const head = scored[0];
+    const rest = scored.slice(1);
+    const out = [];
+    // 9명 중 4명을 블루로 (126가지)
+    for (let i = 0; i < rest.length; i++) {
+      for (let j = i + 1; j < rest.length; j++) {
+        for (let k = j + 1; k < rest.length; k++) {
+          for (let l = k + 1; l < rest.length; l++) {
+            const blueTeam = [head, rest[i], rest[j], rest[k], rest[l]];
+            const blueIds = new Set(blueTeam.map(x => x.p.id));
+            const redTeam = rest.filter(x => !blueIds.has(x.p.id));
+            if (redTeam.length !== 5) continue;
+            const b = bestAssignment(blueTeam);
+            const r = bestAssignment(redTeam);
+            out.push({
+              blue: b, red: r,
+              diff: Math.abs(b.strength - r.strength),
+              pen: b.penalty + r.penalty
+            });
+          }
+        }
+      }
+    }
+    out.sort((x, y) => (x.diff - y.diff) || (x.pen - y.pen) ||
+      (Math.abs(x.blue.rawAvg - x.red.rawAvg) - Math.abs(y.blue.rawAvg - y.red.rawAvg)));
+    return out.slice(0, 3);
+  }
+
+  /* ---------------------------------------------------------
+     6. 통계 (승/패/승률/최근 챔피언)
+     --------------------------------------------------------- */
+  function computeStats() {
+    const stats = new Map();
+    const ensure = (id, nickname) => {
+      if (!stats.has(id)) stats.set(id, { id: id, nickname: nickname, w: 0, l: 0, champs: [] });
+      return stats.get(id);
+    };
+    const matches = state.matches.slice().sort((a, b) => (String(a.played_on) < String(b.played_on) ? 1 : -1));
+
+    matches.forEach(m => {
+      (m.sets || []).forEach(s => {
+        if (s.winner !== 'blue' && s.winner !== 'red') return;
+        ['blue', 'red'].forEach(side => {
+          const team = (side === 'blue' ? m.blue_team : m.red_team) || [];
+          team.forEach(mem => {
+            if (!mem) return;
+            const key = mem.id || ('name:' + (mem.nickname || ''));
+            const st = ensure(key, mem.nickname);
+            if (s.winner === side) st.w += 1; else st.l += 1;
+            const picks = s[side + '_picks'] || {};
+            const ch = picks[mem.pos];
+            if (ch) st.champs.push(ch);
+          });
+        });
+      });
+    });
+
+    stats.forEach(st => {
+      const seen = [];
+      st.champs.forEach(ch => { if (seen.indexOf(ch) < 0) seen.push(ch); });
+      st.recent = seen.slice(0, 3);
+      st.games = st.w + st.l;
+      st.rate = st.games ? Math.round((st.w / st.games) * 100) : null;
+    });
+    return stats;
+  }
+  function statFor(player) {
+    return state.stats.get(player.id) || { w: 0, l: 0, games: 0, rate: null, recent: [], champs: [] };
+  }
+
+  /* ---------------------------------------------------------
+     7. 렌더 — 헤더
+     --------------------------------------------------------- */
+  function renderHeader() {
+    const badge = $('#connBadge');
+    const btn = $('#adminBtn');
+    const foot = $('#footerState');
+
+    if (USE_REMOTE) {
+      badge.textContent = '공용 DB';
+      badge.className = 'conn-badge remote';
+      badge.title = 'Supabase에 연결되어 모두가 같은 기록을 봅니다.';
+      if (foot) foot.textContent = 'Supabase 연결됨 · 모두 같은 기록';
+    } else {
+      badge.textContent = '로컬';
+      badge.className = 'conn-badge local';
+      badge.title = '이 브라우저에만 저장되는 미리보기 모드입니다.';
+      if (foot) foot.textContent = '로컬 미리보기 · 이 브라우저에만 저장';
+    }
+
+    btn.textContent = state.admin ? '🔓 관리자 모드' : '🔒 구경 모드';
+    btn.title = state.admin
+      ? '클릭하면 구경 모드로 돌아갑니다.'
+      : (USE_REMOTE ? '관리자 암호를 입력하면 저장·수정할 수 있습니다.' : '로컬 미리보기에서는 바로 편집할 수 있습니다.');
+    document.body.classList.toggle('is-admin', !!state.admin);
+  }
+
+  /* ---------------------------------------------------------
+     8. 렌더 — 밸런싱
+     --------------------------------------------------------- */
+  function renderPool() {
+    const pool = $('#pool');
+    const players = state.players.slice().sort((a, b) =>
+      playerScore(b, state.weight) - playerScore(a, state.weight));
+
+    if (!state.players.length) {
+      pool.innerHTML =
+        '<div class="empty" style="grid-column:1/-1">' +
+        '<div class="big">👥</div>' +
+        '<h3>아직 등록된 선수가 없습니다</h3>' +
+        '<p>플레이어 탭에서 내전 인원을 등록하면 밸런싱을 시작할 수 있습니다.' +
+        (USE_REMOTE ? '' : '<br>먼저 예시 데이터로 화면을 둘러볼 수 있어요.') + '</p>' +
+        '<div class="row">' +
+        (USE_REMOTE ? '' : '<button class="btn primary small" data-action="demo">예시 데이터 넣기</button>') +
+        '<button class="btn ghost small" data-action="go-players">플레이어 탭으로</button>' +
+        '</div></div>';
+      return;
+    }
+
+    pool.innerHTML = players.map(p => {
+      const on = state.selected.has(p.id);
+      const score = playerScore(p, state.weight);
+      return '<button type="button" class="pcard' + (on ? ' on' : '') + '" data-action="toggle-player" data-id="' + esc(p.id) + '">' +
+        '<span class="av">' + esc((p.nickname || '?').slice(0, 1)) + '</span>' +
+        '<span class="who">' +
+        '<span class="nick">' + esc(p.nickname) + '</span>' +
+        '<span class="meta">' +
+        '<span class="' + tierClass(p.current_tier) + '">' + esc(tierLabel(p.current_tier, p.current_div)) + '</span>' +
+        '<span class="pos-tag">' + esc(POS_KO[p.main_pos] || '-') + '</span>' +
+        (p.sub_pos ? '<span class="pos-tag sub">' + esc(POS_KO[p.sub_pos]) + '</span>' : '') +
+        '<span class="pos-tag sub">' + score.toFixed(1) + 'p</span>' +
+        '</span></span>' +
+        '<span class="check">✓</span>' +
+        '</button>';
+    }).join('');
+  }
+
+  function updatePickCount() {
+    const n = state.selected.size;
+    const el = $('#pickCount');
+    if (el) {
+      el.textContent = n + ' / 10';
+      el.classList.toggle('full', n === 10);
+    }
+    const btn = $('#runBalance');
+    if (btn) btn.disabled = n !== 10;
+    const meta = $('#poolMeta');
+    if (meta) meta.textContent = '등록 선수 ' + state.players.length + '명';
+  }
+
+  function statLine(p) {
+    const st = statFor(p);
+    if (!st.games) return '전적 없음';
+    return st.w + '승 ' + st.l + '패 · ' + st.rate + '%';
+  }
+
+  function renderResults() {
+    const root = $('#balanceResults');
+    if (!state.results || !state.results.length) { root.innerHTML = ''; return; }
+
+    const header =
+      '<div class="results-head"><h2>가장 공정한 조합 3개</h2>' +
+      '<span class="sub">점수 차이가 작은 순서 · ' +
+      (state.weight === 0.5 ? '최고/현재 50:50' : '최고 ' + Math.round((1 - state.weight) * 100) + '% · 현재 ' + Math.round(state.weight * 100) + '%') +
+      '</span></div>';
+
+    const cards = state.results.map((r, idx) => {
+      const diffTxt = r.diff < 0.005 ? '완벽 균형' : '차이 ' + r.diff.toFixed(2);
+      const side = (t, cls, label) =>
+        '<div class="team ' + cls + '">' +
+        '<div class="team-head"><span class="team-name">' + label + '</span>' +
+        '<span class="team-avg"><b>' + t.strength.toFixed(1) + '</b> 팀 점수</span></div>' +
+        t.assign.slice().sort((a, b) => POS_KEYS.indexOf(a.pos) - POS_KEYS.indexOf(b.pos)).map(a =>
+          '<div class="trow">' +
+          '<span class="pchip ' + cls + '">' + esc(POS_KO[a.pos]) + '</span>' +
+          '<span class="p">' + esc(a.p.nickname) + '</span>' +
+          '<span class="fit ' + a.fit + '">' + FIT_LABEL[a.fit] + '</span>' +
+          '</div>'
+        ).join('') +
+        '</div>';
+
+      return '<article class="split' + (idx === 0 ? ' best' : '') + '">' +
+        '<div class="split-top">' +
+        '<span class="rank">' + (idx === 0 ? 'BEST' : '#' + (idx + 1)) + '</span>' +
+        '<div class="diff-wrap"><span class="diff-badge' + (r.diff > 1 ? ' warn' : '') + '">' + diffTxt + '</span></div>' +
+        '<span class="pen">포지션 손실 ' + (r.pen).toFixed(1) + '점</span>' +
+        '</div>' +
+        '<div class="teams">' +
+        side(r.blue, 'blue', '블루 진영') +
+        side(r.red, 'red', '레드 진영') +
+        '</div>' +
+        '<div class="split-foot">' +
+        '<span class="hint">' + (r.pen === 0 ? '전원 주 포지션 배치' : '포지션 손실이 가장 적은 배치로 자동 정렬') + '</span>' +
+        '<button class="btn primary small" data-action="apply" data-idx="' + idx + '">이 조합으로 확정 →</button>' +
+        '</div>' +
+        '</article>';
+    }).join('');
+
+    root.innerHTML = header + cards;
+  }
+
+  function renderBalance() {
+    renderPool();
+    updatePickCount();
+    renderResults();
+  }
+
+  /* ---------------------------------------------------------
+     9. 렌더 — 세트 진행
+     --------------------------------------------------------- */
+  function emptySet(no) {
+    const picks = () => ({ TOP: '', JUNGLE: '', MID: '', ADC: '', SUPPORT: '' });
+    return { set_no: no, blue_picks: picks(), red_picks: picks(), winner: null };
+  }
+
+  function draftFromResult(r) {
+    const toTeam = (t) => t.assign.slice()
+      .sort((a, b) => POS_KEYS.indexOf(a.pos) - POS_KEYS.indexOf(b.pos))
+      .map(a => ({
+        id: a.p.id,
+        nickname: a.p.nickname,
+        pos: a.pos,
+        tier: tierLabel(a.p.current_tier, a.p.current_div)
+      }));
+    return {
+      played_on: todayISO(),
+      mode: 'fearless',
+      blue: toTeam(r.blue),
+      red: toTeam(r.red),
+      blueAvg: r.blue.strength,
+      redAvg: r.red.strength,
+      sets: [emptySet(1)],
+      note: ''
+    };
+  }
+
+  function memberOf(team, pos) {
+    for (let i = 0; i < team.length; i++) if (team[i].pos === pos) return team[i];
+    return null;
+  }
+
+  function setWins(d) {
+    let b = 0, r = 0;
+    d.sets.forEach(s => { if (s.winner === 'blue') b++; else if (s.winner === 'red') r++; });
+    return { b: b, r: r };
+  }
+
+  /** 챔피언 선택 가능 여부 */
+  function champBlock(champ, side, setIdx, slotPos) {
+    const d = state.draft;
+    if (!d) return { blocked: false };
+    const cur = d.sets[setIdx];
+
+    // 이번 세트: 양 팀 통틀어 중복 금지 (지금 채우려는 자리는 제외)
+    for (const sd of ['blue', 'red']) {
+      for (const pos of POS_KEYS) {
+        if (cur[sd + '_picks'][pos] !== champ) continue;
+        if (sd === side && pos === slotPos) continue;
+        return { blocked: true, reason: sd === side ? '이번 세트 선택됨' : '이번 세트 상대 선택' };
+      }
+    }
+
+    for (let i = 0; i < setIdx; i++) {
+      const prev = d.sets[i];
+      for (const sd of ['blue', 'red']) {
+        for (const pos of POS_KEYS) {
+          if (prev[sd + '_picks'][pos] !== champ) continue;
+          if (d.mode === 'hard') return { blocked: true, reason: 'Set ' + prev.set_no + ' 사용' };
+          if (sd === side) return { blocked: true, reason: 'Set ' + prev.set_no + ' 우리 팀 사용' };
+          return { blocked: false, note: 'Set ' + prev.set_no + ' 상대 사용' };
+        }
+      }
+    }
+    return { blocked: false };
+  }
+
+  function lockedList(side, setIdx) {
+    const d = state.draft;
+    const out = [];
+    for (let i = 0; i < setIdx; i++) {
+      const prev = d.sets[i];
+      const sides = d.mode === 'hard' ? ['blue', 'red'] : [side];
+      sides.forEach(sd => {
+        POS_KEYS.forEach(pos => {
+          const ch = prev[sd + '_picks'][pos];
+          if (ch) out.push({ champ: ch, setNo: prev.set_no, side: sd });
+        });
+      });
+    }
+    return out;
+  }
+
+  function renderDraft() {
+    const root = $('#draftRoot');
+    const d = state.draft;
+
+    if (!d) {
+      root.innerHTML =
+        '<div class="empty">' +
+        '<div class="big">⚔️</div>' +
+        '<h3>진행 중인 경기가 없습니다</h3>' +
+        '<p>밸런싱 탭에서 10명을 골라 조합을 확정하면 여기서 세트별 챔피언을 기록할 수 있습니다.</p>' +
+        '<div class="row"><button class="btn primary small" data-action="go-balance">밸런싱 하러 가기</button></div>' +
+        '</div>';
+      return;
+    }
+
+    const idx = Math.min(Math.max(0, state.activeSet), d.sets.length - 1);
+    state.activeSet = idx;
+    const set = d.sets[idx];
+    const score = setWins(d);
+
+    // 세트 탭
+    const setTabs = d.sets.map((s, i) =>
+      '<button class="set-tab' + (i === idx ? ' on' : '') + '" data-action="set-tab" data-i="' + i + '">' +
+      (s.winner ? '<span class="w ' + s.winner + '"></span>' : '<span class="w"></span>') +
+      'Set ' + s.set_no + '</button>'
+    ).join('') +
+      '<button class="set-tab add" data-action="add-set">＋ 세트 추가</button>';
+
+    // 모드
+    const modeSeg =
+      '<div class="seg" role="group" aria-label="피어리스 모드">' +
+      '<button type="button" data-action="mode" data-mode="fearless" class="' + (d.mode !== 'hard' ? 'on' : '') + '">피어리스</button>' +
+      '<button type="button" data-action="mode" data-mode="hard" class="' + (d.mode === 'hard' ? 'on hard' : '') + '">하드 피어리스</button>' +
+      '</div>';
+
+    const modeNote = d.mode === 'hard'
+      ? '<b>하드 피어리스</b> — 앞 세트에서 <b>양 팀이 쓴 챔피언 전부</b>가 잠깁니다.'
+      : '<b>피어리스</b> — 앞 세트에서 <b>우리 팀이 쓴 챔피언만</b> 잠깁니다. 상대 팀 챔피언은 다시 쓸 수 있습니다.';
+
+    const col = (side, label) => {
+      const team = side === 'blue' ? d.blue : d.red;
+      const rows = POS_KEYS.map(pos => {
+        const mem = memberOf(team, pos);
+        const ch = set[side + '_picks'][pos] || '';
+        return '<div class="pick-row">' +
+          '<span class="pchip ' + side + '">' + esc(POS_KO[pos]) + '</span>' +
+          '<span class="pick-info"><b>' + esc(mem ? mem.nickname : '—') + '</b><small>' + esc(mem ? mem.tier : '') + '</small></span>' +
+          '<button type="button" class="champ-btn' + (ch ? ' filled' : '') + '" data-action="pick" data-side="' + side + '" data-pos="' + pos + '" data-set="' + idx + '">' +
+          (ch ? champImg(ch) + '<span class="nm">' + esc(ch) + '</span>' : '<span class="ph">＋</span><span class="nm">챔피언 선택</span>') +
+          '</button>' +
+          '</div>';
+      }).join('');
+      const picked = POS_KEYS.filter(p => set[side + '_picks'][p]).length;
+      return '<div class="side-col ' + side + '">' +
+        '<h4><span>' + label + '</span><span>' + picked + '/5</span></h4>' + rows + '</div>';
+    };
+
+    const winBtn = (side, text) =>
+      '<button type="button" class="win-btn ' + side + (set.winner === side ? ' on' : '') + '" data-action="winner" data-side="' + side + '" data-set="' + idx + '">' + text + '</button>';
+
+    const board = '<div class="board">' +
+      col('blue', '블루') +
+      '<div class="vs-col">' +
+      '<span class="label">SCORE</span>' +
+      '<span class="score"><span class="b">' + score.b + '</span><span class="c">:</span><span class="r">' + score.r + '</span></span>' +
+      '<span class="state">Set ' + set.set_no + (set.winner ? '<br>' + (set.winner === 'blue' ? '블루 승' : '레드 승') : '<br>승리 팀 선택') + '</span>' +
+      '</div>' +
+      col('red', '레드') +
+      '</div>' +
+      '<div class="set-foot">' +
+      winBtn('blue', '블루 승리') +
+      '<span class="mid">세트 승리 팀을 눌러 주세요</span>' +
+      winBtn('red', '레드 승리') +
+      '</div>';
+
+    // 잠긴 챔피언
+    const lockHtml = (() => {
+      if (d.mode === 'hard') {
+        const list = lockedList('blue', idx);
+        const uniq = [];
+        list.forEach(x => { if (!uniq.some(y => y.champ === x.champ)) uniq.push(x); });
+        return '<div class="lock-panel"><h4>🔒 하드 피어리스 — 양 팀 누적 잠금 (' + uniq.length + ')</h4><div class="chip-row">' +
+          (uniq.length ? uniq.map(x => '<span class="lchip">' + champImg(x.champ) + esc(x.champ) + ' <span style="opacity:.65">S' + x.setNo + '</span></span>').join('')
+            : '<span class="lchip none">아직 없음 — 첫 세트입니다</span>') +
+          '</div></div>';
+      }
+      const mk = (side, label) => {
+        const list = lockedList(side, idx);
+        const uniq = [];
+        list.forEach(x => { if (!uniq.some(y => y.champ === x.champ)) uniq.push(x); });
+        return '<h4>' + label + ' 잠금 (' + uniq.length + ')</h4><div class="chip-row" style="margin-bottom:10px">' +
+          (uniq.length ? uniq.map(x => '<span class="lchip ' + side + '">' + champImg(x.champ) + esc(x.champ) + ' <span style="opacity:.65">S' + x.setNo + '</span></span>').join('')
+            : '<span class="lchip none">아직 없음</span>') +
+          '</div>';
+      };
+      return '<div class="lock-panel"><h4>🔒 피어리스 — 우리 팀 누적 잠금</h4>' +
+        mk('blue', '블루') + mk('red', '레드') + '</div>';
+    })();
+
+    root.innerHTML =
+      '<div class="draft-head">' +
+      '<div class="matchup">' +
+      '<span class="side blue">' + esc(d.blue.map(m => m.nickname).join(' · ')) + '</span>' +
+      '<span class="vs">VS</span>' +
+      '<span class="side red">' + esc(d.red.map(m => m.nickname).join(' · ')) + '</span>' +
+      '</div>' +
+      '<div class="draft-controls">' +
+      modeSeg +
+      '<input type="date" id="draftDate" value="' + esc(d.played_on || todayISO()) + '" aria-label="경기 날짜">' +
+      '<input type="text" id="draftNote" value="' + esc(d.note || '') + '" placeholder="메모 (선택)" maxlength="60" aria-label="메모">' +
+      '</div>' +
+      '</div>' +
+      '<p class="mode-note">' + modeNote + '</p>' +
+      '<div class="set-tabs">' + setTabs + '</div>' +
+      board +
+      lockHtml +
+      '<div class="draft-foot">' +
+      '<div class="left">' +
+      '<button class="btn ghost small" data-action="reset-draft">초안 비우기</button>' +
+      (d.sets.length > 1 ? '<button class="btn ghost small" data-action="remove-set">이 세트 삭제</button>' : '') +
+      '</div>' +
+      '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end">' +
+      '<span class="draft-note">' + (state.admin ? '세트 승리까지 정하면 저장할 수 있습니다.' : '저장·수정은 <b>관리자 모드</b>에서 가능합니다.') + '</span>' +
+      '<button class="btn primary admin-only" data-action="save-match">경기 저장</button>' +
+      '</div>' +
+      '</div>';
+
+    const dateEl = $('#draftDate');
+    if (dateEl) {
+      dateEl.addEventListener('change', () => {
+        if (!state.draft) return;
+        state.draft.played_on = dateEl.value || todayISO();
+        saveDraft();
+      });
+    }
+    const noteEl = $('#draftNote');
+    if (noteEl) {
+      noteEl.addEventListener('input', () => {
+        if (!state.draft) return;
+        state.draft.note = noteEl.value.trim();
+        saveDraft();
+      });
+    }
+  }
+
+  /* ---------------------------------------------------------
+     10. 렌더 — 기록
+     --------------------------------------------------------- */
+  function renderHistory() {
+    const root = $('#historyRoot');
+    const meta = $('#historyMeta');
+    const list = state.matches;
+
+    if (meta) meta.textContent = '총 ' + list.length + '경기';
+
+    if (!list.length) {
+      root.innerHTML =
+        '<div class="empty"><div class="big">📜</div>' +
+        '<h3>아직 기록이 없습니다</h3>' +
+        '<p>세트 진행 탭에서 경기를 저장하면 여기에 쌓입니다.</p>' +
+        '<div class="row"><button class="btn ghost small" data-action="go-sets">세트 진행으로</button></div></div>';
+      return;
+    }
+
+    root.innerHTML = list.map(m => {
+      const sets = m.sets || [];
+      const mode = (sets[0] && sets[0].fear_mode) || m.fear_mode || 'fearless';
+      const blue = m.blue_team || [];
+      const red = m.red_team || [];
+      const bScore = m.blue_score != null ? m.blue_score : sets.filter(s => s.winner === 'blue').length;
+      const rScore = m.red_score != null ? m.red_score : sets.filter(s => s.winner === 'red').length;
+
+      const teamUl = (team) => '<ul>' + team.map(mem =>
+        '<li>' + esc(mem.nickname) + ' <span>' + esc(POS_KO[mem.pos] || '') + (mem.tier ? ' · ' + esc(mem.tier) : '') + '</span></li>'
+      ).join('') + '</ul>';
+
+      const setRows = sets.map(s => {
+        const picks = (side) => POS_KEYS.map(pos => {
+          const ch = (s[side + '_picks'] || {})[pos];
+          return ch ? '<span><b>' + esc(POS_KO[pos]) + '</b> ' + esc(ch) + '</span>' : '';
+        }).filter(Boolean).join(' · ') || '<span style="color:#4a5b7d">기록 없음</span>';
+        return '<div class="hset">' +
+          '<div class="sno">Set ' + s.set_no + '</div>' +
+          '<div class="picks">' + picks('blue') + '</div>' +
+          '<div class="picks">' + picks('red') + '</div>' +
+          '<div class="res ' + (s.winner || '') + '">' + (s.winner === 'blue' ? '블루 승' : s.winner === 'red' ? '레드 승' : '미정') + '</div>' +
+          '</div>';
+      }).join('');
+
+      return '<article class="hcard">' +
+        '<div class="hhead">' +
+        '<span class="hdate">' + fmtDate(m.played_on) + '</span>' +
+        '<span class="hscore"><span class="b">' + bScore + '</span><span class="c">:</span><span class="r">' + rScore + '</span></span>' +
+        '<span class="hmode' + (mode === 'hard' ? ' hard' : '') + '">' + (mode === 'hard' ? '하드 피어리스' : '피어리스') + '</span>' +
+        (m.note ? '<span class="hdate" style="font-weight:600;color:var(--muted)">' + esc(m.note) + '</span>' : '') +
+        '<span class="grow"></span>' +
+        '<button class="btn tiny danger admin-only" data-action="del-match" data-id="' + esc(m.id) + '">삭제</button>' +
+        '</div>' +
+        '<div class="hbody">' +
+        '<div class="col blue"><h5>블루</h5>' + teamUl(blue) + '</div>' +
+        '<div class="col red"><h5>레드</h5>' + teamUl(red) + '</div>' +
+        '</div>' +
+        (sets.length ? '<details class="hsets"><summary>세트별 픽 보기 (' + sets.length + '세트)</summary>' + setRows + '</details>' : '') +
+        '</article>';
+    }).join('');
+  }
+
+  /* ---------------------------------------------------------
+     11. 렌더 — 플레이어
+     --------------------------------------------------------- */
+  function renderPlayers() {
+    const root = $('#playersRoot');
+    const players = state.players.slice();
+    const sort = state.playerSort;
+
+    players.sort((a, b) => {
+      if (sort === 'name') return String(a.nickname).localeCompare(String(b.nickname), 'ko');
+      if (sort === 'winrate') {
+        const ra = statFor(a).rate == null ? -1 : statFor(a).rate;
+        const rb = statFor(b).rate == null ? -1 : statFor(b).rate;
+        return rb - ra;
+      }
+      if (sort === 'games') return statFor(b).games - statFor(a).games;
+      return playerScore(b, state.weight) - playerScore(a, state.weight);
+    });
+
+    if (!players.length) {
+      root.innerHTML =
+        '<div class="empty"><div class="big">👥</div><h3>등록된 선수가 없습니다</h3>' +
+        '<p>선수 닉네임과 티어, 포지션을 등록하면 밸런싱과 전적 집계가 시작됩니다.</p>' +
+        '<div class="row">' +
+        '<button class="btn primary small admin-only" data-action="add-player">＋ 선수 등록</button>' +
+        (USE_REMOTE ? '' : '<button class="btn ghost small" data-action="demo">예시 데이터 넣기</button>') +
+        '</div></div>';
+      return;
+    }
+
+    const head = '<div class="tr th">' +
+      '<div>닉네임</div><div>최고 티어</div><div>현재 티어</div><div>포지션</div><div>전적</div><div>승률</div><div>최근 챔피언</div><div></div>' +
+      '</div>';
+
+    const rows = players.map(p => {
+      const st = statFor(p);
+      const wrCls = st.rate == null ? '' : st.rate >= 60 ? ' hi' : st.rate < 40 ? ' lo' : ' mid';
+      const champs = st.recent.length
+        ? st.recent.map(c => champChip(c)).join('')
+        : '<span style="font-size:11.5px;color:#4a5b7d">—</span>';
+      return '<div class="tr">' +
+        '<div class="nick"><span class="av">' + esc((p.nickname || '?').slice(0, 1)) + '</span><span>' + esc(p.nickname) + '</span></div>' +
+        '<div class="cell tier ' + tierClass(p.peak_tier) + '" data-label="최고">' + esc(tierLabel(p.peak_tier, p.peak_div)) + '</div>' +
+        '<div class="cell tier ' + tierClass(p.current_tier) + '" data-label="현재">' + esc(tierLabel(p.current_tier, p.current_div)) + '</div>' +
+        '<div class="cell pos" data-label="포지션">' + esc(POS_KO[p.main_pos] || '-') + (p.sub_pos ? ' / ' + esc(POS_KO[p.sub_pos]) : '') + '</div>' +
+        '<div class="cell wl" data-label="전적">' + (st.games ? st.w + '승 ' + st.l + '패' : '—') + '</div>' +
+        '<div class="cell wr' + wrCls + '" data-label="승률">' + (st.rate == null ? '—' : st.rate + '%') + '</div>' +
+        '<div class="cell champs" data-label="최근">' + champs + '</div>' +
+        '<div class="acts admin-only">' +
+        '<button class="btn tiny ghost" data-action="edit-player" data-id="' + esc(p.id) + '">수정</button>' +
+        '<button class="btn tiny danger" data-action="del-player" data-id="' + esc(p.id) + '">삭제</button>' +
+        '</div>' +
+        '</div>';
+    }).join('');
+
+    root.innerHTML = '<div class="table">' + head + rows + '</div>' +
+      (USE_REMOTE && !state.admin ? '<p class="hint-text" style="margin-top:15px">선수 등록·수정은 🔒 구경 모드에서 🔓 관리자 모드로 바꾼 뒤 가능합니다.</p>' : '');
+  }
+
+  function renderAll() {
+    state.stats = computeStats();
+    renderHeader();
+    renderBalance();
+    renderDraft();
+    renderHistory();
+    renderPlayers();
+  }
+
+  /* ---------------------------------------------------------
+     12. 모달
+     --------------------------------------------------------- */
+  let pendingConfirm = null;
+  let pendingPrompt = null;
+  let picker = null;
+
+  function openModal(opts) {
+    const root = $('#modalRoot');
+    $('#modalTitle').textContent = opts.title || '';
+    $('#modalBody').innerHTML = opts.body || '';
+    $('#modalFoot').innerHTML = opts.foot || '';
+    root.querySelector('.modal').classList.toggle('wide', !!opts.wide);
+    root.hidden = false;
+    document.body.style.overflow = 'hidden';
+    const first = root.querySelector('input,select,button.btn.primary');
+    if (first && opts.focus !== false) setTimeout(() => { try { first.focus(); } catch (e) {} }, 30);
+  }
+
+  function closeModal() {
+    const root = $('#modalRoot');
+    if (root.hidden) return;
+    root.hidden = true;
+    $('#modalBody').innerHTML = '';
+    $('#modalFoot').innerHTML = '';
+    document.body.style.overflow = '';
+    picker = null;
+    if (pendingConfirm) { const r = pendingConfirm; pendingConfirm = null; r(false); }
+    if (pendingPrompt) { const r = pendingPrompt; pendingPrompt = null; r(null); }
+  }
+
+  function confirmDialog(opts) {
+    return new Promise(resolve => {
+      pendingConfirm = resolve;
+      openModal({
+        title: opts.title || '확인',
+        body: '<p style="font-size:13.5px;color:var(--text-dim);line-height:1.7">' + opts.message + '</p>',
+        foot: '<button class="btn ghost small" data-close="1">취소</button>' +
+          '<button class="btn ' + (opts.danger ? 'danger' : 'primary') + ' small" id="modalOk">' + (opts.okText || '확인') + '</button>'
+      });
+      $('#modalOk').addEventListener('click', () => {
+        const r = pendingConfirm; pendingConfirm = null;
+        closeModal();
+        if (r) r(true);
+      });
+    });
+  }
+
+  function promptPasscode(title, hint) {
+    return new Promise(resolve => {
+      pendingPrompt = resolve;
+      openModal({
+        title: title || '관리자 암호',
+        body: '<div class="field"><label for="passInput">관리자 암호</label>' +
+          '<input id="passInput" type="password" autocomplete="current-password" placeholder="암호 입력"></div>' +
+          '<div class="err" id="passErr"></div>' +
+          (hint ? '<p class="hint-text">' + hint + '</p>' : ''),
+        foot: '<button class="btn ghost small" data-close="1">취소</button>' +
+          '<button class="btn primary small" id="modalOk">확인</button>'
+      });
+      const input = $('#passInput');
+      const submit = () => {
+        const v = input.value;
+        if (!v) { $('#passErr').textContent = '암호를 입력하세요.'; return; }
+        const r = pendingPrompt; pendingPrompt = null;
+        closeModal();
+        if (r) r(v);
+      };
+      $('#modalOk').addEventListener('click', submit);
+      input.addEventListener('keydown', e => { if (e.key === 'Enter') submit(); });
+    });
+  }
+
+  /* ------- 챔피언 선택기 ------- */
+  function openPicker(side, pos, setIdx) {
+    const d = state.draft;
+    if (!d) return;
+    const set = d.sets[setIdx];
+    const cur = set[side + '_picks'][pos] || '';
+    picker = { side: side, pos: pos, set: setIdx, focus: -1 };
+
+    openModal({
+      title: POS_KO[pos] + ' · ' + (side === 'blue' ? '블루' : '레드') + ' · Set ' + set.set_no,
+      wide: true,
+      body:
+        '<div class="pick-search"><span class="ico">🔍</span>' +
+        '<input id="pickSearch" type="text" placeholder="챔피언 검색 (한글 / 영문)" autocomplete="off" spellcheck="false"></div>' +
+        '<div class="champ-list" id="champList"></div>' +
+        '<div class="hint-text" id="pickHint">' +
+        (d.mode === 'hard'
+          ? '🔒 하드 피어리스 — 앞 세트에서 양 팀이 쓴 챔피언은 선택할 수 없습니다.'
+          : '🔒 피어리스 — 앞 세트에서 우리 팀이 쓴 챔피언은 선택할 수 없습니다. (상대 팀 챔피언은 가능)') +
+        '</div>',
+      foot: '<button class="btn ghost small" data-close="1">닫기</button>' +
+        (cur ? '<button class="btn danger small" data-action="clear-pick">선택 해제</button>' : '')
+    });
+
+    const input = $('#pickSearch');
+    input.addEventListener('input', () => { renderChampList(input.value); picker.focus = -1; });
+    input.addEventListener('keydown', e => {
+      if (e.key === 'Escape') { closeModal(); return; }
+      const rows = $$('#champList .crow').filter(r => !r.classList.contains('locked'));
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (!rows.length) return;
+        picker.focus = e.key === 'ArrowDown'
+          ? Math.min(rows.length - 1, picker.focus + 1)
+          : Math.max(0, picker.focus - 1);
+        rows.forEach(r => r.classList.remove('focus'));
+        rows[picker.focus].classList.add('focus');
+        rows[picker.focus].scrollIntoView({ block: 'nearest' });
+      } else if (e.key === 'Enter') {
+        const row = rows[picker.focus] || rows[0];
+        if (row) chooseChamp(row.dataset.ko);
+      }
+    });
+    renderChampList('');
+  }
+
+  function renderChampList(query) {
+    if (!picker) return;
+    const list = $('#champList');
+    const q = norm(query);
+
+    let items = CHAMP_INDEX;
+    if (q) items = items.filter(c => c.key.indexOf(q) >= 0);
+    items = items.slice().sort((a, b) => {
+      const ra = a.roles.indexOf(picker.pos) >= 0 ? 0 : 1;
+      const rb = b.roles.indexOf(picker.pos) >= 0 ? 0 : 1;
+      if (ra !== rb) return ra - rb;
+      return a.ko.localeCompare(b.ko, 'ko');
+    });
+
+    if (!items.length) {
+      list.innerHTML = '<div class="list-empty">“' + esc(query) + '” 와 일치하는 챔피언이 없습니다.</div>';
+      return;
+    }
+
+    list.innerHTML = items.slice(0, 200).map(c => {
+      const blk = champBlock(c.ko, picker.side, picker.set, picker.pos);
+      const rec = c.roles.indexOf(picker.pos) >= 0;
+      return '<button type="button" class="crow' + (blk.blocked ? ' locked' : '') + '"' +
+        (blk.blocked ? ' disabled' : '') + ' data-action="pick-champ" data-ko="' + esc(c.ko) + '">' +
+        champImg(c.ko) +
+        '<span class="n"><b>' + esc(c.ko) + '</b><small>' + esc(c.en) + '</small></span>' +
+        (blk.blocked ? '<span class="lk">🔒 ' + esc(blk.reason) + '</span>'
+          : (blk.note ? '<span class="tag">' + esc(blk.note) + '</span>' : '')) +
+        (rec ? '<span class="tag rec">' + esc(POS_KO[picker.pos]) + ' 추천</span>' : '') +
+        '</button>';
+    }).join('');
+  }
+
+  function chooseChamp(ko) {
+    if (!picker) return;
+    const blk = champBlock(ko, picker.side, picker.set, picker.pos);
+    if (blk.blocked) { toast(blk.reason + ' — 선택할 수 없는 챔피언입니다.', 'err'); return; }
+    const d = state.draft;
+    d.sets[picker.set][picker.side + '_picks'][picker.pos] = ko;
+    saveDraft();
+    closeModal();
+    renderDraft();
+  }
+
+  /* ---------------------------------------------------------
+     13. 액션
+     --------------------------------------------------------- */
+  function toast(msg, kind) {
+    const box = $('#toasts');
+    const el = document.createElement('div');
+    el.className = 'toast' + (kind === 'err' ? ' err' : kind === 'ok' ? ' ok' : '');
+    el.textContent = msg;
+    box.appendChild(el);
+    setTimeout(() => {
+      el.style.transition = 'opacity .25s, transform .25s';
+      el.style.opacity = '0';
+      el.style.transform = 'translateY(6px)';
+      setTimeout(() => el.remove(), 260);
+    }, 2600);
+  }
+
+  function setView(name) {
+    if (['balance', 'sets', 'history', 'players'].indexOf(name) < 0) name = 'balance';
+    state.view = name;
+    $$('.view').forEach(el => { el.hidden = el.dataset.view !== name; });
+    $$('.tab').forEach(b => b.classList.toggle('active', b.dataset.view === name));
+    if (location.hash !== '#' + name) {
+      try { history.replaceState(null, '', '#' + name); } catch (e) { location.hash = name; }
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  async function loadData() {
+    state.loading = true;
+    try {
+      const res = await Promise.all([api.listPlayers(), api.listMatches()]);
+      state.players = res[0] || [];
+      state.matches = res[1] || [];
+      state.loadError = '';
+    } catch (e) {
+      console.error(e);
+      state.loadError = (e && (e.message || e.details || e.hint)) || String(e);
+      state.players = state.players || [];
+      state.matches = state.matches || [];
+    }
+    state.loading = false;
+    renderAll();
+  }
+
+  async function toggleAdmin() {
+    if (state.admin) {
+      state.admin = false;
+      state.passcode = '';
+      try { sessionStorage.removeItem(LS + 'pass'); } catch (e) {}
+      renderAll();
+      toast('구경 모드로 전환했습니다.');
+      return;
+    }
+    if (!USE_REMOTE) {
+      state.admin = true;
+      renderAll();
+      toast('로컬 미리보기 — 이 브라우저에만 저장됩니다.', 'ok');
+      return;
+    }
+    const pass = await promptPasscode('관리자 모드',
+      '암호를 잊었다면 Supabase SQL Editor에서 <code>change_admin_passcode(기존, 새)</code>를 실행하세요.');
+    if (pass == null) return;
+    try {
+      const ok = await api.verifyAdmin(pass);
+      if (!ok) {
+        let configured = true;
+        try { configured = await api.adminConfigured(); } catch (e) {}
+        toast(configured ? '암호가 올바르지 않습니다.' : '아직 관리자 암호가 설정되지 않았습니다. schema.sql의 set_admin_passcode 를 실행하세요.', 'err');
+        return;
+      }
+      state.admin = true;
+      state.passcode = pass;
+      try { sessionStorage.setItem(LS + 'pass', pass); } catch (e) {}
+      renderAll();
+      toast('관리자 모드로 전환했습니다.', 'ok');
+    } catch (e) {
+      toast('확인 중 오류: ' + (e.message || e), 'err');
+    }
+  }
+
+  async function restoreAdmin() {
+    if (!USE_REMOTE) return;
+    let pass = '';
+    try { pass = sessionStorage.getItem(LS + 'pass') || ''; } catch (e) {}
+    if (!pass) return;
+    try {
+      if (await api.verifyAdmin(pass)) {
+        state.admin = true;
+        state.passcode = pass;
+        renderAll();
+      } else {
+        try { sessionStorage.removeItem(LS + 'pass'); } catch (e) {}
+      }
+    } catch (e) { /* 무시 */ }
+  }
+
+  function togglePlayer(id) {
+    if (state.selected.has(id)) state.selected.delete(id);
+    else {
+      if (state.selected.size >= 10) { toast('10명까지만 선택할 수 있습니다.', 'err'); return; }
+      state.selected.add(id);
+    }
+    state.results = null;
+    renderBalance();
+  }
+
+  function runBalance() {
+    if (state.selected.size !== 10) { toast('10명을 선택하세요.', 'err'); return; }
+    const players = [];
+    state.selected.forEach(id => {
+      const p = state.players.find(x => x.id === id);
+      if (p) players.push(p);
+    });
+    if (players.length !== 10) { toast('선수 정보를 다시 불러와 주세요.', 'err'); return; }
+    state.results = computeSplits(players, state.weight);
+    renderResults();
+    const el = $('#balanceResults');
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function applyResult(idx) {
+    const r = state.results && state.results[idx];
+    if (!r) return;
+    state.draft = draftFromResult(r);
+    state.activeSet = 0;
+    saveDraft();
+    renderAll();
+    setView('sets');
+    toast('조합을 확정했습니다. 세트별 챔피언을 기록하세요.', 'ok');
+  }
+
+  function addSet() {
+    if (!state.draft) return;
+    const no = state.draft.sets.length + 1;
+    if (no > 20) { toast('세트는 20개까지입니다.', 'err'); return; }
+    state.draft.sets.push(emptySet(no));
+    state.activeSet = state.draft.sets.length - 1;
+    saveDraft();
+    renderDraft();
+  }
+
+  async function removeSet() {
+    if (!state.draft || state.draft.sets.length <= 1) return;
+    const idx = state.activeSet;
+    const set = state.draft.sets[idx];
+    const hasPicks = POS_KEYS.some(p => set.blue_picks[p] || set.red_picks[p]);
+    if (hasPicks) {
+      const ok = await confirmDialog({
+        title: '세트 삭제', danger: true, okText: '삭제',
+        message: 'Set ' + set.set_no + '에 입력한 챔피언이 함께 지워집니다. 계속할까요?'
+      });
+      if (!ok) return;
+    }
+    state.draft.sets.splice(idx, 1);
+    state.draft.sets.forEach((s, i) => { s.set_no = i + 1; });
+    state.activeSet = Math.max(0, idx - 1);
+    saveDraft();
+    renderDraft();
+  }
+
+  function setWinner(side, setIdx) {
+    if (!state.draft) return;
+    const s = state.draft.sets[setIdx];
+    s.winner = s.winner === side ? null : side;
+    saveDraft();
+    renderDraft();
+  }
+
+  function setMode(mode) {
+    if (!state.draft) return;
+    if (state.draft.mode === mode) return;
+    state.draft.mode = mode;
+    saveDraft();
+    renderDraft();
+    toast(mode === 'hard' ? '하드 피어리스 — 양 팀 누적 잠금' : '피어리스 — 팀별 잠금', 'ok');
+  }
+
+  async function saveMatch() {
+    if (!state.admin) { toast('관리자 모드에서 저장할 수 있습니다.', 'err'); return; }
+    const d = state.draft;
+    if (!d) return;
+
+    const sets = d.sets.filter(s => s.winner === 'blue' || s.winner === 'red');
+    if (!sets.length) { toast('세트 승리 팀을 먼저 선택하세요.', 'err'); return; }
+
+    const incomplete = sets.filter(s => POS_KEYS.some(p => !(s.blue_picks[p] && s.red_picks[p])));
+    if (incomplete.length) {
+      const ok = await confirmDialog({
+        title: '챔피언이 비어 있습니다',
+        message: '승리가 기록된 세트 ' + incomplete.map(s => s.set_no).join(', ') + '에 비어 있는 챔피언 칸이 있습니다. 이대로 저장할까요?',
+        okText: '저장'
+      });
+      if (!ok) return;
+    }
+
+    const payload = {
+      played_on: d.played_on || todayISO(),
+      note: d.note || null,
+      fear_mode: d.mode,
+      blue_team: d.blue.map(m => ({ id: m.id, nickname: m.nickname, pos: m.pos, tier: m.tier })),
+      red_team: d.red.map(m => ({ id: m.id, nickname: m.nickname, pos: m.pos, tier: m.tier })),
+      sets: sets.map(s => ({
+        set_no: s.set_no,
+        winner: s.winner,
+        fear_mode: d.mode,
+        blue_picks: s.blue_picks,
+        red_picks: s.red_picks
+      }))
+    };
+
+    try {
+      await api.saveMatch(state.passcode, payload);
+      state.draft = null;
+      lsSet('draft', null);
+      await loadData();
+      setView('history');
+      toast('경기 기록을 저장했습니다.', 'ok');
+    } catch (e) {
+      console.error(e);
+      toast('저장 실패: ' + (e.message || e), 'err');
+    }
+  }
+
+  async function resetDraft() {
+    if (!state.draft) return;
+    const ok = await confirmDialog({ title: '초안 비우기', danger: true, okText: '비우기', message: '진행 중인 경기 초안과 입력한 챔피언이 모두 사라집니다. 계속할까요?' });
+    if (!ok) return;
+    state.draft = null;
+    state.activeSet = 0;
+    lsSet('draft', null);
+    renderDraft();
+    toast('초안을 비웠습니다.');
+  }
+
+  /* ------- 선수 등록/수정 ------- */
+  function tierSelect(id, value, allowEmpty) {
+    return '<select id="' + id + '">' +
+      (allowEmpty ? '<option value="">—</option>' : '') +
+      TIERS.map(t => '<option value="' + t.key + '"' + (t.key === value ? ' selected' : '') + '>' + t.ko + '</option>').join('') +
+      '</select>';
+  }
+  function divSelect(id, value) {
+    return '<select id="' + id + '">' +
+      [4, 3, 2, 1].map(d => '<option value="' + d + '"' + (Number(value) === d ? ' selected' : '') + '>' + d + '</option>').join('') +
+      '</select>';
+  }
+  function posSelect(id, value, allowEmpty) {
+    return '<select id="' + id + '">' +
+      (allowEmpty ? '<option value="">—</option>' : '') +
+      POSITIONS.map(p => '<option value="' + p.key + '"' + (p.key === value ? ' selected' : '') + '>' + p.ko + '</option>').join('') +
+      '</select>';
+  }
+
+  function openPlayerForm(player) {
+    const p = player || {};
+    const isEdit = !!player;
+    openModal({
+      title: isEdit ? '선수 수정' : '선수 등록',
+      body:
+        '<div class="field"><label for="fNick">닉네임 *</label><input id="fNick" type="text" value="' + esc(p.nickname || '') + '" placeholder="소환사 닉네임" maxlength="24"></div>' +
+        '<div class="fgrid">' +
+        '<div class="field"><label for="fPeakTier">최고 티어</label><div class="fgrid" style="gap:6px">' + tierSelect('fPeakTier', p.peak_tier || 'SILVER') + divSelect('fPeakDiv', p.peak_div || 4) + '</div></div>' +
+        '<div class="field"><label for="fCurTier">현재 티어</label><div class="fgrid" style="gap:6px">' + tierSelect('fCurTier', p.current_tier || 'SILVER') + divSelect('fCurDiv', p.current_div || 4) + '</div></div>' +
+        '</div>' +
+        '<div class="fgrid">' +
+        '<div class="field"><label for="fMain">주 포지션</label>' + posSelect('fMain', p.main_pos || 'MID') + '</div>' +
+        '<div class="field"><label for="fSub">부 포지션</label>' + posSelect('fSub', p.sub_pos || '', true) + '</div>' +
+        '</div>' +
+        '<p class="hint-text">마스터 이상은 세부 단계가 없습니다. (선택 값은 무시됩니다)</p>' +
+        '<div class="err" id="fErr"></div>',
+      foot: '<button class="btn ghost small" data-close="1">취소</button>' +
+        '<button class="btn primary small" id="fSave">' + (isEdit ? '수정' : '등록') + '</button>'
+    });
+
+    const syncDiv = () => {
+      ['fPeak', 'fCur'].forEach(pre => {
+        const t = $('#' + pre + 'Tier').value;
+        const div = $('#' + pre + 'Div');
+        div.disabled = !DIVISIONAL.has(t);
+        div.style.opacity = div.disabled ? '.4' : '1';
+      });
+    };
+    ['fPeakTier', 'fCurTier'].forEach(id => $('#' + id).addEventListener('change', syncDiv));
+    syncDiv();
+
+    $('#fSave').addEventListener('click', async () => {
+      const nickname = $('#fNick').value.trim();
+      const err = $('#fErr');
+      if (!nickname) { err.textContent = '닉네임을 입력하세요.'; return; }
+      const dup = state.players.some(x => norm(x.nickname) === norm(nickname) && x.id !== p.id);
+      if (dup) { err.textContent = '이미 같은 닉네임의 선수가 있습니다.'; return; }
+
+      const peakTier = $('#fPeakTier').value;
+      const curTier = $('#fCurTier').value;
+      const main = $('#fMain').value;
+      const sub = $('#fSub').value;
+      if (sub && sub === main) { err.textContent = '부 포지션은 주 포지션과 달라야 합니다.'; return; }
+
+      const row = {
+        nickname: nickname,
+        peak_tier: peakTier,
+        peak_div: DIVISIONAL.has(peakTier) ? Number($('#fPeakDiv').value) : null,
+        current_tier: curTier,
+        current_div: DIVISIONAL.has(curTier) ? Number($('#fCurDiv').value) : null,
+        main_pos: main,
+        sub_pos: sub || null
+      };
+      if (isEdit) {
+        row.id = p.id;
+        row.created_at = p.created_at;
+      }
+
+      try {
+        if (!state.admin) { err.textContent = '관리자 모드에서만 저장할 수 있습니다.'; return; }
+        await api.upsertPlayer(state.passcode, row);
+        closeModal();
+        await loadData();
+        toast(isEdit ? '선수 정보를 수정했습니다.' : '선수를 등록했습니다.', 'ok');
+      } catch (e) {
+        err.textContent = (e.message || e.details || String(e));
+      }
+    });
+  }
+
+  async function deletePlayer(id) {
+    const p = state.players.find(x => x.id === id);
+    if (!p) return;
+    const ok = await confirmDialog({
+      title: '선수 삭제', danger: true, okText: '삭제',
+      message: '<b>' + esc(p.nickname) + '</b> 님을 풀에서 삭제할까요? 지난 경기 기록은 그대로 남습니다.'
+    });
+    if (!ok) return;
+    try {
+      await api.deletePlayer(state.passcode, id);
+      state.selected.delete(id);
+      await loadData();
+      toast('삭제했습니다.');
+    } catch (e) { toast('삭제 실패: ' + (e.message || e), 'err'); }
+  }
+
+  async function deleteMatch(id) {
+    const ok = await confirmDialog({ title: '경기 삭제', danger: true, okText: '삭제', message: '이 경기 기록과 세트 픽이 함께 삭제됩니다. 계속할까요?' });
+    if (!ok) return;
+    try {
+      await api.deleteMatch(state.passcode, id);
+      await loadData();
+      toast('경기를 삭제했습니다.');
+    } catch (e) { toast('삭제 실패: ' + (e.message || e), 'err'); }
+  }
+
+  /* ------- 예시 데이터 ------- */
+  function seedDemo() {
+    if (state.players.length) { toast('이미 선수가 있습니다.', 'err'); return; }
+    const demo = [
+      ['탑신병자', 'DIAMOND', 2, 'PLATINUM', 1, 'TOP', 'JUNGLE'],
+      ['정글차이', 'MASTER', null, 'DIAMOND', 3, 'JUNGLE', 'MID'],
+      ['미드왕', 'GRANDMASTER', null, 'DIAMOND', 1, 'MID', 'ADC'],
+      ['원딜유저', 'PLATINUM', 1, 'GOLD', 2, 'ADC', 'SUPPORT'],
+      ['서폿입니다', 'DIAMOND', 4, 'PLATINUM', 3, 'SUPPORT', 'MID'],
+      ['즐겜러', 'GOLD', 3, 'SILVER', 1, 'TOP', 'SUPPORT'],
+      ['한타장인', 'EMERALD', 2, 'PLATINUM', 4, 'MID', 'TOP'],
+      ['시야장악', 'SILVER', 1, 'BRONZE', 2, 'SUPPORT', 'ADC'],
+      ['카정러', 'PLATINUM', 3, 'GOLD', 1, 'JUNGLE', 'TOP'],
+      ['폭딜충', 'GOLD', 1, 'SILVER', 4, 'ADC', 'MID'],
+      ['브론즈탈출', 'BRONZE', 1, 'IRON', 2, 'TOP', 'MID'],
+      ['챌린저꿈나무', 'EMERALD', 4, 'GOLD', 3, 'ADC', 'JUNGLE']
+    ];
+    const rows = demo.map(d => ({
+      id: uid(),
+      nickname: d[0],
+      peak_tier: d[1], peak_div: d[2],
+      current_tier: d[3], current_div: d[4],
+      main_pos: d[5], sub_pos: d[6],
+      created_at: new Date().toISOString()
+    }));
+    lsSet('players', rows);
+    state.players = rows;
+    renderAll();
+    toast('예시 선수 ' + rows.length + '명을 넣었습니다. (이 브라우저에만)', 'ok');
+  }
+
+  /* ---------------------------------------------------------
+     14. 이벤트
+     --------------------------------------------------------- */
+  function onClick(e) {
+    const closeEl = e.target.closest('[data-close]');
+    if (closeEl) { closeModal(); return; }
+
+    const tab = e.target.closest('.tab');
+    if (tab) { setView(tab.dataset.view); return; }
+
+    if (e.target.closest('#adminBtn')) { toggleAdmin(); return; }
+
+    const el = e.target.closest('[data-action]');
+    if (!el) return;
+    const a = el.dataset.action;
+
+    switch (a) {
+      case 'toggle-player': togglePlayer(el.dataset.id); break;
+      case 'go-players': setView('players'); break;
+      case 'go-balance': setView('balance'); break;
+      case 'go-sets': setView('sets'); break;
+      case 'apply': applyResult(Number(el.dataset.idx)); break;
+      case 'set-tab': state.activeSet = Number(el.dataset.i); renderDraft(); break;
+      case 'add-set': addSet(); break;
+      case 'remove-set': removeSet(); break;
+      case 'mode': setMode(el.dataset.mode); break;
+      case 'winner': setWinner(el.dataset.side, Number(el.dataset.set)); break;
+      case 'pick': openPicker(el.dataset.side, el.dataset.pos, Number(el.dataset.set)); break;
+      case 'pick-champ': chooseChamp(el.dataset.ko); break;
+      case 'clear-pick':
+        if (picker) {
+          state.draft.sets[picker.set][picker.side + '_picks'][picker.pos] = '';
+          saveDraft(); closeModal(); renderDraft();
+        }
+        break;
+      case 'save-match': saveMatch(); break;
+      case 'reset-draft': resetDraft(); break;
+      case 'add-player': openPlayerForm(null); break;
+      case 'edit-player': {
+        const p = state.players.find(x => x.id === el.dataset.id);
+        if (p) openPlayerForm(p);
+        break;
+      }
+      case 'del-player': deletePlayer(el.dataset.id); break;
+      case 'del-match': deleteMatch(el.dataset.id); break;
+      case 'demo': seedDemo(); break;
+      default: break;
+    }
+  }
+
+  function bindEvents() {
+    document.addEventListener('click', onClick);
+
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && !$('#modalRoot').hidden) { closeModal(); }
+    });
+
+    const clear = $('#clearPick');
+    if (clear) clear.addEventListener('click', () => {
+      state.selected.clear();
+      state.results = null;
+      renderBalance();
+    });
+
+    const fill = $('#fillPick');
+    if (fill) fill.addEventListener('click', () => {
+      const sorted = state.players.slice().sort((a, b) => playerScore(b, state.weight) - playerScore(a, state.weight));
+      if (sorted.length < 10) { toast('선수가 10명 미만입니다.', 'err'); return; }
+      state.selected = new Set(sorted.slice(0, 10).map(p => p.id));
+      state.results = null;
+      renderBalance();
+      toast('상위 10명을 선택했습니다.');
+    });
+
+    const w = $('#weightInput');
+    if (w) {
+      w.addEventListener('input', () => {
+        state.weight = Number(w.value) / 100;
+        $('#weightLabel').textContent = '최고 ' + Math.round((1 - state.weight) * 100) + '% · 현재 ' + Math.round(state.weight * 100) + '%';
+        renderPool();
+        if (state.results) renderResults();
+      });
+    }
+
+    const run = $('#runBalance');
+    if (run) run.addEventListener('click', runBalance);
+
+    const sort = $('#playerSort');
+    if (sort) sort.addEventListener('change', () => { state.playerSort = sort.value; renderPlayers(); });
+
+    const addP = $('#addPlayer');
+    if (addP) addP.addEventListener('click', () => openPlayerForm(null));
+
+    window.addEventListener('hashchange', () => setView(location.hash.replace('#', '')));
+  }
+
+  /* ---------------------------------------------------------
+     15. 시작
+     --------------------------------------------------------- */
+  function init() {
+    if (!window.CHAMPIONS) console.warn('챔피언 목록을 불러오지 못했습니다.');
+    if (window.supabase && window.supabase.version) console.info('supabase-js', window.supabase.version);
+    restoreDraft();
+    bindEvents();
+
+    // 무게 슬라이더 초기 표시
+    const w = $('#weightInput');
+    if (w) {
+      w.value = String(Math.round(state.weight * 100));
+      $('#weightLabel').textContent = '최고 50% · 현재 50%';
+    }
+
+    renderAll();
+    setView(location.hash.replace('#', '') || 'balance');
+    loadData().then(restoreAdmin);
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();
