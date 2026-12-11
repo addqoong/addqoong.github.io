@@ -1146,7 +1146,7 @@
       '</div>';
 
     const foot = closed
-      ? '<p class="mvpnow-foot">10분 투표가 마감되었습니다. 위 집계가 최종 결과입니다.</p>'
+      ? '<p class="mvpnow-foot">이 세트의 투표는 마감되었습니다. 다음 세트가 저장되면 새 투표가 10분 동안 열립니다.</p>'
       : '<p class="mvpnow-foot">이 세트가 저장된 뒤 <b>10분 동안만</b> 투표할 수 있습니다. 이름을 누르면 그 선수에게 투표됩니다.</p>';
 
     root.innerHTML = warn + '<div class="mvpnow' + (closed ? ' closed' : '') + '">' + head +
@@ -2344,6 +2344,7 @@
       try { history.replaceState(null, '', '#' + name); } catch (e) { location.hash = name; }
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (name === 'mvp') renderMvp();   // 쉬는 동안 10분이 지났을 수 있어 다시 그림
     syncVoteTicker();
   }
 
