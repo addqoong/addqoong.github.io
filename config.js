@@ -11,5 +11,5 @@
    ============================================================ */
 window.APP_CONFIG = {
   SUPABASE_URL: "https://tnwqjepgkhysrhkavpqc.supabase.co",  // 프로젝트 URL
-  SUPABASE_ANON_KEY: ""   // 예: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...."
+  SUPABASE_ANON_KEY: "sb_publishable_6ghsxkvTuYtr2OeBwXUvKQ_VPbFRFMS"  // publishable(anon) 키 — 공개되어도 되는 키
 };
