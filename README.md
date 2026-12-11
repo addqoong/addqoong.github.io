@@ -42,6 +42,15 @@
 
 실력 점수 = `최고티어 점수 × (1 − 비중) + 현재티어 점수 × 비중` (기본 50:50)
 
+### 1-1. 📅 내전 모집(예약)
+- 상단 **📅 내전 모집** 탭에서 날짜(`12.17`)·시간(`20:00`)·제목(예: `5판 3선 내전`)·목표 인원(기본 10명)을 정해 **모집 열기**를 누르면 그 날짜의 모집 카드가 생깁니다. (개최자·관리자)
+- 카드에는 **예정일/시간 · 제목 · 모집중/마감 배지 · 현재 인원(`7 / 10명`)** 이 보이고, 목표 인원을 넘긴 신청은 **대기**로 따로 표시됩니다.
+- **참가 신청** — 로그인 없이 누구나, 플레이어 탭에 등록된 선수 중 아직 이 모집에 없는 사람을 **소속 필터 + 이름 드롭다운**으로 골라 신청합니다. 이미 신청한 선수는 칩 오른쪽 **✕** 로 빠질 수 있습니다. (모집이 `마감` 이면 신청·취소가 잠깁니다)
+- **⚡ 이 인원으로 팀 짜기** — 모집된 선수를 신청 순서(선착순)대로 최대 10명 밸런싱 탭의 선택 인원으로 채우고, 10명이면 바로 조합을 계산합니다. (개최자·관리자)
+- **모집 마감 / 다시 열기** 는 개최자·관리자, **삭제** 는 관리자만 할 수 있습니다. (참가 신청 명단도 함께 지워집니다)
+- 참가자 칩에는 `riot_id` 가 아니라 **이름(nickname)** 과 주 포지션 아이콘, 소속만 보입니다.
+- DB에 아직 모집 테이블이 없으면 앱은 깨지지 않고 **`patch-events.sql` 을 실행해 달라는 안내**를 보여 줍니다.
+
 ### 2. 피어리스 / 하드 피어리스
 - **피어리스** — 앞 세트에서 **우리 팀이 쓴 챔피언만** 잠깁니다. 상대 팀이 쓴 챔피언은 다시 쓸 수 있습니다.
 - **하드 피어리스** — 앞 세트에서 **양 팀이 쓴 챔피언 전부**가 잠깁니다.
@@ -109,6 +118,9 @@
    **롤 닉네임#태그(초대용)** · **부 포지션 여러 개**를 쓰려면 **`patch-riot-id.sql` 도 한 번** 실행하세요.
    (`players.riot_id` · `players.sub_positions` 칼럼과 선수 저장 함수 2개만 추가·교체합니다. 기존 선수의 부 포지션은 예전 `sub_pos` 값으로 한 번 채워집니다.)
 
+   **📅 내전 모집(예약)** 을 쓰려면 **`patch-events.sql` 도 한 번** 실행하세요.
+   (`custom_events` · `custom_event_signups` 테이블과 모집 함수 5개만 추가합니다. 기존 선수·경기·투표 기록은 건드리지 않습니다.)
+
 3. 같은 SQL Editor에서 관리자 암호를 설정합니다. (`1234` 자리에 원하는 암호, 4자 이상)
 
    ```sql
@@ -130,9 +142,10 @@
 > 공개해도 되는 **anon(publishable) 키**만 사용합니다.
 
 ### 보안 구조
-- `players`, `affiliations`, `matches`, `match_sets`, `mvp_votes` 는 **SELECT만 공개**(RLS 정책)입니다.
+- `players`, `affiliations`, `matches`, `match_sets`, `mvp_votes`, `custom_events`, `custom_event_signups` 는 **SELECT만 공개**(RLS 정책)입니다.
 - 쓰기는 전부 `SECURITY DEFINER` 함수로만 가능하며, 함수가 **암호 해시(SHA-256)** 를 검증합니다.
-  - 예외(누구나 가능, insert/update 만): `add_player_public`(선수 추가), `vote_set_mvp`(세트 MVP 투표).
+  - 예외(누구나 가능, insert/update 만): `add_player_public`(선수 추가), `vote_set_mvp`(세트 MVP 투표), `join_custom_event`(모집 참가 신청), `leave_custom_event`(참가 취소 — 모집중일 때만).
+  - `create_custom_event` · `set_custom_event_status` 는 개최자 또는 관리자 암호(`_check_host_or_admin`), `delete_custom_event` 는 관리자만(`_check_admin`) 확인합니다.
   - `save_match` · `save_match_progress` 는 **개최자 또는 관리자** 암호(`_check_host_or_admin`)를 확인합니다.
   - `upsert_player` · `delete_player` · `delete_match` · `add_affiliation` · `delete_affiliation` 은 **관리자 전용**(`_check_admin`)입니다.
 - 역할 확인은 `verify_role(p_passcode)` → `'admin' | 'host' | 'none'`. 내부 헬퍼(`_check_host`, `_check_host_or_admin`, `set_host_passcode`)는 API 실행 권한을 회수해 SQL Editor에서만 쓸 수 있습니다.
@@ -171,6 +184,7 @@ patch-2026-12-11.sql  기존 DB용 추가 패치 (소속 · 선수 추가 · MVP
 patch-live-mvp.sql    기존 DB용 추가 패치 (세트마다 바로 MVP 투표 = save_match_progress)
 patch-host-role.sql   기존 DB용 추가 패치 (개최자 역할 · verify_role)
 patch-riot-id.sql     기존 DB용 추가 패치 (롤 닉네임#태그 = players.riot_id · 초대용)
+patch-events.sql      기존 DB용 추가 패치 (📅 내전 모집 = custom_events · custom_event_signups)
 ```
 
 ## 로컬에서 열기

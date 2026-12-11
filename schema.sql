@@ -108,6 +108,32 @@ create table if not exists public.app_settings (
   updated_at timestamptz not null default now()
 );
 
+-- 📅 내전 모집(예약) — 날짜별 모집 + 참가 신청
+create table if not exists public.custom_events (
+  id              uuid primary key default gen_random_uuid(),
+  event_date      date not null,                        -- 내전 날짜 (예: 2026-12-17)
+  event_time      text,                                 -- 시작 시간 '20:00' (선택)
+  title           text,                                 -- 제목·메모 (선택, 예: 5판 3선 내전)
+  target_count    int  not null default 10,             -- 목표 인원
+  status          text not null default 'open'
+                  check (status in ('open', 'closed')), -- 모집중 / 마감
+  created_by_role text,                                 -- 'admin' | 'host'
+  created_at      timestamptz not null default now()
+);
+
+create index if not exists custom_events_date_idx on public.custom_events (event_date, event_time);
+
+create table if not exists public.custom_event_signups (
+  id         uuid primary key default gen_random_uuid(),
+  event_id   uuid not null references public.custom_events(id) on delete cascade,
+  player_id  uuid not null references public.players(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  unique (event_id, player_id)                          -- 같은 선수는 모집당 1번
+);
+
+create index if not exists custom_event_signups_event_idx
+  on public.custom_event_signups (event_id, created_at);
+
 -- ------------------------------------------------------------
 -- 2. RLS — 읽기는 공개, 쓰기는 함수로만
 -- ------------------------------------------------------------
@@ -117,23 +143,34 @@ alter table public.matches      enable row level security;
 alter table public.match_sets   enable row level security;
 alter table public.mvp_votes    enable row level security;
 alter table public.app_settings enable row level security;
+alter table public.custom_events        enable row level security;
+alter table public.custom_event_signups enable row level security;
 
 drop policy if exists "players public read"       on public.players;
 drop policy if exists "affiliations public read" on public.affiliations;
 drop policy if exists "matches public read"       on public.matches;
 drop policy if exists "match_sets public read"    on public.match_sets;
 drop policy if exists "mvp_votes public read"     on public.mvp_votes;
+drop policy if exists "custom_events public read"        on public.custom_events;
+drop policy if exists "custom_event_signups public read" on public.custom_event_signups;
 
 create policy "players public read"       on public.players      for select to anon, authenticated using (true);
 create policy "affiliations public read" on public.affiliations for select to anon, authenticated using (true);
 create policy "matches public read"       on public.matches      for select to anon, authenticated using (true);
 create policy "match_sets public read"    on public.match_sets   for select to anon, authenticated using (true);
 create policy "mvp_votes public read"     on public.mvp_votes    for select to anon, authenticated using (true);
+create policy "custom_events public read"        on public.custom_events        for select to anon, authenticated using (true);
+create policy "custom_event_signups public read" on public.custom_event_signups for select to anon, authenticated using (true);
 
 -- app_settings(암호 해시)는 정책을 만들지 않습니다 → anon 조회 차단.
 -- 테이블 권한도 회수해 둡니다.
 revoke all on public.app_settings from anon, authenticated;
 grant select on public.players, public.affiliations, public.matches, public.match_sets to anon, authenticated;
+
+-- 모집: 읽기만 공개. 직접 INSERT/UPDATE/DELETE 는 막고 함수(create_custom_event …)로만 씁니다.
+revoke all on public.custom_events        from anon, authenticated;
+revoke all on public.custom_event_signups from anon, authenticated;
+grant select on public.custom_events, public.custom_event_signups to anon, authenticated;
 
 -- mvp_votes: 투표자 토큰(voter_token)은 API로 못 읽게 컬럼 단위로만 공개합니다.
 -- (토큰을 알면 남의 표를 바꿀 수 있으니 절대 노출하면 안 됩니다.)
@@ -864,6 +901,195 @@ as $$
 $$;
 
 -- ------------------------------------------------------------
+-- 5-1. 📅 내전 모집(예약)
+--   · 모집 열기 / 마감·재개 : 개최자 또는 관리자
+--   · 모집 삭제            : 관리자만
+--   · 참가 신청 / 취소      : 누구나 (모집중일 때만)
+-- ------------------------------------------------------------
+create or replace function public.create_custom_event(
+  p_pass   text,
+  p_date   date,
+  p_time   text,
+  p_title  text,
+  p_target int
+)
+returns public.custom_events
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_row    public.custom_events;
+  v_time   text := nullif(btrim(coalesce(p_time, '')), '');
+  v_title  text := nullif(regexp_replace(btrim(coalesce(p_title, '')), '\s+', ' ', 'g'), '');
+  v_target int  := coalesce(p_target, 10);
+  v_role   text;
+  v_open   int;
+begin
+  if not public._check_host_or_admin(p_pass) then
+    raise exception '개최자 또는 관리자 암호가 올바르지 않습니다.' using errcode = '42501';
+  end if;
+
+  if p_date is null then
+    raise exception '모집할 날짜를 선택하세요.';
+  end if;
+  if p_date < current_date - 1 or p_date > current_date + 366 then
+    raise exception '모집 날짜는 오늘부터 1년 안에서 고를 수 있습니다.';
+  end if;
+
+  -- 시간 표기 정리 — '8:00' / '2000' / '20:00' 모두 '20:00' 으로
+  if v_time ~ '^[0-9]{1,2}:[0-9]{2}$' then
+    v_time := lpad(split_part(v_time, ':', 1), 2, '0') || ':' || split_part(v_time, ':', 2);
+  elsif v_time ~ '^[0-9]{4}$' then
+    v_time := substr(v_time, 1, 2) || ':' || substr(v_time, 3, 2);
+  end if;
+  if v_time is not null and v_time !~ '^([01][0-9]|2[0-3]):[0-5][0-9]$' then
+    raise exception '시간은 20:00 형식으로 입력하세요.';
+  end if;
+
+  if v_title is not null and length(v_title) > 60 then
+    raise exception '제목·메모는 60자까지 입력할 수 있습니다.';
+  end if;
+
+  if v_target < 2 or v_target > 30 then
+    raise exception '목표 인원은 2명에서 30명 사이로 정하세요.';
+  end if;
+
+  select count(*) into v_open from public.custom_events where status = 'open';
+  if v_open >= 50 then
+    raise exception '모집중인 내전은 동시에 50개까지 열 수 있습니다. 닫은 모집을 정리해 주세요.';
+  end if;
+
+  v_role := case when public._check_admin(p_pass) then 'admin' else 'host' end;
+
+  insert into public.custom_events (event_date, event_time, title, target_count, status, created_by_role)
+  values (p_date, v_time, v_title, v_target, 'open', v_role)
+  returning * into v_row;
+
+  return v_row;
+end;
+$$;
+
+create or replace function public.set_custom_event_status(
+  p_pass     text,
+  p_event_id uuid,
+  p_status   text
+)
+returns public.custom_events
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_row    public.custom_events;
+  v_status text := lower(btrim(coalesce(p_status, '')));
+begin
+  if not public._check_host_or_admin(p_pass) then
+    raise exception '개최자 또는 관리자 암호가 올바르지 않습니다.' using errcode = '42501';
+  end if;
+  if v_status not in ('open', 'closed') then
+    raise exception '상태 값이 올바르지 않습니다. (open / closed)';
+  end if;
+  if p_event_id is null then
+    raise exception '바꿀 모집을 지정하세요.';
+  end if;
+
+  update public.custom_events
+     set status = v_status
+   where id = p_event_id
+  returning * into v_row;
+
+  if v_row.id is null then
+    raise exception '해당 모집을 찾을 수 없습니다.';
+  end if;
+
+  return v_row;
+end;
+$$;
+
+create or replace function public.delete_custom_event(p_pass text, p_event_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+begin
+  if not public._check_admin(p_pass) then
+    raise exception '관리자 암호가 올바르지 않습니다.' using errcode = '42501';
+  end if;
+
+  delete from public.custom_events where id = p_event_id;
+  if not found then
+    raise exception '해당 모집을 찾을 수 없습니다.';
+  end if;
+end;
+$$;
+
+create or replace function public.join_custom_event(p_event_id uuid, p_player_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_status text;
+  v_count  int;
+begin
+  if p_event_id is null or p_player_id is null then
+    raise exception '모집과 선수를 지정하세요.';
+  end if;
+
+  select status into v_status from public.custom_events where id = p_event_id;
+  if v_status is null then
+    raise exception '해당 모집을 찾을 수 없습니다.';
+  end if;
+  if v_status <> 'open' then
+    raise exception '마감된 모집에는 참가 신청할 수 없습니다.';
+  end if;
+
+  if not exists (select 1 from public.players where id = p_player_id) then
+    raise exception '등록된 선수만 참가 신청할 수 있습니다. 플레이어 탭에서 먼저 등록해 주세요.';
+  end if;
+
+  select count(*) into v_count from public.custom_event_signups where event_id = p_event_id;
+  if v_count >= 60 then
+    raise exception '한 모집의 참가 신청은 60명까지입니다.';
+  end if;
+
+  insert into public.custom_event_signups (event_id, player_id)
+  values (p_event_id, p_player_id)
+  on conflict (event_id, player_id) do nothing;
+end;
+$$;
+
+create or replace function public.leave_custom_event(p_event_id uuid, p_player_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_status text;
+begin
+  if p_event_id is null or p_player_id is null then
+    raise exception '모집과 선수를 지정하세요.';
+  end if;
+
+  select status into v_status from public.custom_events where id = p_event_id;
+  if v_status is null then
+    raise exception '해당 모집을 찾을 수 없습니다.';
+  end if;
+  if v_status <> 'open' then
+    raise exception '마감된 모집에서는 참가를 취소할 수 없습니다.';
+  end if;
+
+  delete from public.custom_event_signups
+   where event_id = p_event_id
+     and player_id = p_player_id;
+end;
+$$;
+
+-- ------------------------------------------------------------
 -- 6. 실행 권한
 -- ------------------------------------------------------------
 grant execute on function public.verify_admin(text)               to anon, authenticated;
@@ -883,6 +1109,12 @@ grant execute on function public.list_mvp_tally()                      to anon, 
 -- 소속 관리: 관리자 암호 확인 후 실행
 grant execute on function public.add_affiliation(text, text)          to anon, authenticated;
 grant execute on function public.delete_affiliation(text, text)       to anon, authenticated;
+-- 📅 내전 모집: 열기·마감은 개최자/관리자, 삭제는 관리자, 신청·취소는 누구나 (함수 안에서 검사)
+grant execute on function public.create_custom_event(text, date, text, text, int) to anon, authenticated;
+grant execute on function public.set_custom_event_status(text, uuid, text)        to anon, authenticated;
+grant execute on function public.delete_custom_event(text, uuid)                  to anon, authenticated;
+grant execute on function public.join_custom_event(uuid, uuid)                    to anon, authenticated;
+grant execute on function public.leave_custom_event(uuid, uuid)                   to anon, authenticated;
 
 -- 내부 헬퍼와 '암호 설정' 함수는 API로 노출하지 않습니다. (SQL Editor에서만 실행)
 -- 기존 암호가 없는 틈에 남이 암호를 선점하는 것을 막습니다.

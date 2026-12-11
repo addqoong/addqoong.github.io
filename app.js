@@ -48,6 +48,9 @@
 
   const LS = 'lolcustom.v1.';
 
+  /** 모집 기능이 아직 DB에 없을 때 안내할 SQL 파일 주소 */
+  const PATCH_EVENTS_URL = 'https://github.com/addqoong/addqoong.github.io/blob/main/patch-events.sql';
+
   /* ---------------------------------------------------------
      2. 유틸
      --------------------------------------------------------- */
@@ -521,6 +524,66 @@
           : p;
       });
       lsSet('players', players);
+    },
+    /* --- 📅 내전 모집 (로컬 미리보기) --- */
+    async listEvents() {
+      const events = lsGet('custom_events', []);
+      const signups = lsGet('custom_event_signups', []);
+      return events.map(e => Object.assign({}, e, {
+        signups: signups
+          .filter(s => s && s.event_id === e.id)
+          .sort((a, b) => (String(a.created_at) < String(b.created_at) ? -1 : 1))
+          .map(s => ({ player_id: s.player_id, created_at: s.created_at }))
+      }));
+    },
+    async createEvent(_pass, p) {
+      const date = String((p && p.date) || '').slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('모집할 날짜를 선택하세요.');
+      const target = Number(p && p.target) || 10;
+      if (target < 2 || target > 30) throw new Error('목표 인원은 2명에서 30명 사이로 정하세요.');
+      const row = {
+        id: uid(),
+        event_date: date,
+        event_time: String((p && p.time) || '').trim() || null,
+        title: String((p && p.title) || '').trim() || null,
+        target_count: target,
+        status: 'open',
+        created_by_role: state.role === 'admin' ? 'admin' : 'host',
+        created_at: new Date().toISOString()
+      };
+      const list = lsGet('custom_events', []);
+      list.push(row);
+      lsSet('custom_events', list);
+      return row;
+    },
+    async setEventStatus(_pass, id, status) {
+      const st = String(status || '') === 'closed' ? 'closed' : 'open';
+      const list = lsGet('custom_events', []);
+      const i = list.findIndex(e => e.id === id);
+      if (i < 0) throw new Error('해당 모집을 찾을 수 없습니다.');
+      list[i] = Object.assign({}, list[i], { status: st });
+      lsSet('custom_events', list);
+      return list[i];
+    },
+    async deleteEvent(_pass, id) {
+      lsSet('custom_events', lsGet('custom_events', []).filter(e => e.id !== id));
+      lsSet('custom_event_signups', lsGet('custom_event_signups', []).filter(s => s.event_id !== id));
+    },
+    async joinEvent(eventId, playerId) {
+      const ev = lsGet('custom_events', []).find(e => e.id === eventId);
+      if (!ev) throw new Error('해당 모집을 찾을 수 없습니다.');
+      if (ev.status !== 'open') throw new Error('마감된 모집에는 참가 신청할 수 없습니다.');
+      const rows = lsGet('custom_event_signups', []);
+      if (rows.some(s => s.event_id === eventId && s.player_id === playerId)) return;
+      rows.push({ id: uid(), event_id: eventId, player_id: playerId, created_at: new Date().toISOString() });
+      lsSet('custom_event_signups', rows);
+    },
+    async leaveEvent(eventId, playerId) {
+      const ev = lsGet('custom_events', []).find(e => e.id === eventId);
+      if (!ev) throw new Error('해당 모집을 찾을 수 없습니다.');
+      if (ev.status !== 'open') throw new Error('마감된 모집에서는 참가를 취소할 수 없습니다.');
+      lsSet('custom_event_signups', lsGet('custom_event_signups', [])
+        .filter(s => !(s.event_id === eventId && s.player_id === playerId)));
     }
   };
 
@@ -630,6 +693,48 @@
     async deleteAffiliation(pass, name) {
       const res = await sb.rpc('delete_affiliation', { p_passcode: pass, p_name: name });
       if (res.error) throw res.error;
+    },
+    /* --- 📅 내전 모집 --- */
+    async listEvents() {
+      const ev = await sb.from('custom_events').select('*')
+        .order('event_date', { ascending: true })
+        .order('event_time', { ascending: true, nullsFirst: true })
+        .order('created_at', { ascending: true });
+      if (ev.error) throw ev.error;
+      const sg = await sb.from('custom_event_signups')
+        .select('event_id, player_id, created_at')
+        .order('created_at', { ascending: true });
+      if (sg.error) throw sg.error;
+      const by = new Map();
+      (sg.data || []).forEach(r => {
+        if (!by.has(r.event_id)) by.set(r.event_id, []);
+        by.get(r.event_id).push({ player_id: r.player_id, created_at: r.created_at });
+      });
+      return (ev.data || []).map(e => Object.assign({}, e, { signups: by.get(e.id) || [] }));
+    },
+    async createEvent(pass, p) {
+      const res = await sb.rpc('create_custom_event', {
+        p_pass: pass, p_date: p.date, p_time: p.time || null, p_title: p.title || null, p_target: p.target
+      });
+      if (res.error) throw res.error;
+      return res.data;
+    },
+    async setEventStatus(pass, id, status) {
+      const res = await sb.rpc('set_custom_event_status', { p_pass: pass, p_event_id: id, p_status: status });
+      if (res.error) throw res.error;
+      return res.data;
+    },
+    async deleteEvent(pass, id) {
+      const res = await sb.rpc('delete_custom_event', { p_pass: pass, p_event_id: id });
+      if (res.error) throw res.error;
+    },
+    async joinEvent(eventId, playerId) {
+      const res = await sb.rpc('join_custom_event', { p_event_id: eventId, p_player_id: playerId });
+      if (res.error) throw res.error;
+    },
+    async leaveEvent(eventId, playerId) {
+      const res = await sb.rpc('leave_custom_event', { p_event_id: eventId, p_player_id: playerId });
+      if (res.error) throw res.error;
     }
   };
 
@@ -666,6 +771,12 @@
     resultsError: '',
     nextUp: new Set(),
     waitOpen: false,
+    events: [],
+    eventsError: '',
+    eventsMissing: false,
+    eventForm: null,       // 모집 열기 폼 값 (탭을 오가도 유지)
+    eventPick: {},         // 모집별로 고른 선수 (참가 신청 드롭다운)
+    eventAff: {},          // 모집별 소속 필터
     myVotes: (function () {
       const v = lsGet('myVotes', {});
       return (v && typeof v === 'object' && !Array.isArray(v)) ? v : {};
@@ -1272,6 +1383,396 @@
     });
     if (expired) { refreshVotes(); return; }
     if (!$$('.mvp-timer.live').some(timerShown)) syncVoteTicker();
+  }
+
+  /* ---------------------------------------------------------
+     6-2. 📅 내전 모집 (예약)
+     날짜별 모집을 열고, 등록된 선수가 자기 이름으로 참가 신청/취소합니다.
+     --------------------------------------------------------- */
+  /** 모집 기능(테이블·함수)이 아직 DB에 없는 오류인지 */
+  function isMissingEventsDb(e) {
+    if (!e) return false;
+    if (e.code === '42501') return false;                  // 권한 오류는 패치 문제가 아닙니다
+    const raw = String(e.message || e.details || e.hint || '');
+    return e.code === '42P01' || e.code === '42883' || e.code === 'PGRST202' || e.code === 'PGRST205' ||
+      /custom_event/i.test(raw);
+  }
+  function eventErrText(e) {
+    if (state.eventsMissing || isMissingEventsDb(e)) {
+      return 'DB에 아직 모집 기능이 없습니다. Supabase SQL Editor에서 patch-events.sql 을 실행한 뒤 다시 시도해 주세요.';
+    }
+    return errMsg(e);
+  }
+
+  function eventTimeText(ev) { return String((ev && ev.event_time) || '').trim(); }
+  /** 모집 시각(ms) — 시간이 없으면 그날 23:59 로 봅니다. */
+  function eventAt(ev) {
+    const t = eventTimeText(ev) || '23:59';
+    const ms = Date.parse(String((ev && ev.event_date) || '') + 'T' + t + ':00+09:00');
+    return isNaN(ms) ? 0 : ms;
+  }
+  function eventPast(ev) {
+    const at = eventAt(ev);
+    return !!at && at < Date.now();
+  }
+  /** '2026-12-17' → '12.17' */
+  function eventWhenLabel(ev) {
+    const p = String((ev && ev.event_date) || '').slice(0, 10).split('-');
+    return p.length === 3 ? Number(p[1]) + '.' + Number(p[2]) : String((ev && ev.event_date) || '');
+  }
+  /** 오늘 / 내일 / D-3 */
+  function eventDayTag(ev) {
+    const ymd = String((ev && ev.event_date) || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return '';
+    const today = todayISO();
+    if (ymd === today) return '오늘';
+    const t = new Date();
+    t.setDate(t.getDate() + 1);
+    const tom = t.getFullYear() + '-' + pad2(t.getMonth() + 1) + '-' + pad2(t.getDate());
+    if (ymd === tom) return '내일';
+    const days = Math.round((Date.parse(ymd + 'T00:00:00+09:00') - Date.parse(today + 'T00:00:00+09:00')) / 86400000);
+    return (days > 1 && days <= 30) ? 'D-' + days : '';
+  }
+  /** 가까운 모집이 위로, 지난 모집은 아래로 (최근 날짜부터) */
+  function cmpEventRows(a, b) {
+    const pa = eventPast(a) ? 1 : 0, pb = eventPast(b) ? 1 : 0;
+    if (pa !== pb) return pa - pb;
+    const ka = String(a.event_date) + ' ' + (eventTimeText(a) || '99:99');
+    const kb = String(b.event_date) + ' ' + (eventTimeText(b) || '99:99');
+    if (ka !== kb) return pa ? (ka < kb ? 1 : -1) : (ka < kb ? -1 : 1);
+    return String(a.created_at || '') < String(b.created_at || '') ? -1 : 1;
+  }
+  /** 신청 순서(선착순) 그대로의 선수 목록 */
+  function eventSignupPlayers(ev) {
+    const rows = ((ev && ev.signups) || []).slice().sort((a, b) =>
+      (String(a.created_at || '') < String(b.created_at || '') ? -1 : 1));
+    return rows.map(r => state.players.find(p => p && p.id === r.player_id)).filter(Boolean);
+  }
+  function eventCounts(ev) {
+    const n = ((ev && ev.signups) || []).length;
+    const target = Number(ev && ev.target_count) || 10;
+    return { n: n, target: target, wait: Math.max(0, n - target) };
+  }
+  /** 모집 열기 폼 기본값 — 저녁 8시가 지났으면 내일을 기본으로 */
+  function defaultEventDate() {
+    const d = new Date();
+    if (d.getHours() >= 20) d.setDate(d.getDate() + 1);
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+  }
+  function eventFormValues() {
+    if (!state.eventForm) state.eventForm = { date: defaultEventDate(), time: '20:00', title: '', target: 10 };
+    return state.eventForm;
+  }
+
+  async function loadEvents() {
+    try {
+      const rows = await api.listEvents();
+      state.events = (rows || []).map(e => Object.assign({}, e, { signups: e.signups || [] }));
+      state.eventsError = '';
+      state.eventsMissing = false;
+    } catch (e) {
+      console.warn('모집 목록을 불러오지 못했습니다.', e);
+      state.events = [];
+      state.eventsMissing = isMissingEventsDb(e);
+      state.eventsError = String((e && (e.message || e.details || e.hint)) || e);
+    }
+  }
+
+  function eventFormHtml() {
+    const f = eventFormValues();
+    return '<div class="panel enew">' +
+      '<div class="panel-head">' +
+      '<h2>모집 열기 <span class="count">개최자 · 관리자</span></h2>' +
+      '<span class="ehint">날짜를 정해 열면 참가자가 자기 이름으로 신청합니다.</span>' +
+      '</div>' +
+      '<div class="enew-grid">' +
+      '<div class="field"><label for="evDate">날짜</label>' +
+      '<input type="date" id="evDate" value="' + esc(f.date || '') + '"></div>' +
+      '<div class="field"><label for="evTime">시간</label>' +
+      '<input type="time" id="evTime" value="' + esc(f.time || '') + '"></div>' +
+      '<div class="field"><label for="evTarget">목표 인원</label>' +
+      '<input type="number" id="evTarget" min="2" max="30" step="1" value="' + esc(f.target || 10) + '"></div>' +
+      '<div class="field"><label for="evTitle">제목 · 메모 <span class="hint-inline">(선택)</span></label>' +
+      '<input type="text" id="evTitle" maxlength="60" placeholder="예: 5판 3선 내전" value="' + esc(f.title || '') + '"></div>' +
+      '</div>' +
+      '<div class="enew-foot">' +
+      '<button type="button" class="btn primary small" data-action="event-create">모집 열기</button>' +
+      '<span class="ehint">목표 인원을 넘겨 신청하면 <b>대기</b>로 표시됩니다.</span>' +
+      '<span class="err" id="evErr"></span>' +
+      '</div>' +
+      '</div>';
+  }
+
+  function eventCardHtml(ev) {
+    const players = eventSignupPlayers(ev);
+    const c = eventCounts(ev);
+    const open = ev.status === 'open';
+    const past = eventPast(ev);
+    const host = canHost();
+    const week = weekOfDate(ev.event_date);
+    const dayTag = past ? '' : eventDayTag(ev);
+
+    const chipHtml = (p, idx) => {
+      const isWait = idx >= c.target;
+      const aff = affOf(p)[0] || '';
+      return '<span class="echip' + (isWait ? ' wait' : '') + '">' +
+        posIcon(p.main_pos) +
+        '<b>' + esc(p.nickname) + '</b>' +
+        (aff ? '<small class="echip-aff">' + esc(aff) + '</small>' : '') +
+        (isWait ? '<small class="echip-wait">대기</small>' : '') +
+        (open
+          ? '<button type="button" class="echip-x" data-action="event-leave" data-event="' + esc(ev.id) + '"' +
+            ' data-player="' + esc(p.id) + '" title="' + esc(p.nickname) + ' 참가 취소"' +
+            ' aria-label="' + esc(p.nickname) + ' 참가 취소">✕</button>'
+          : '') +
+        '</span>';
+    };
+
+    const head = '<div class="ecard-top">' +
+      '<span class="edate"><b>' + esc(eventWhenLabel(ev)) + '</b>' +
+      (week ? '<span class="eweek">(' + esc(week) + ')</span>' : '') +
+      (eventTimeText(ev) ? '<span class="etime">' + esc(eventTimeText(ev)) + '</span>' : '') +
+      (dayTag ? '<span class="edaytag">' + esc(dayTag) + '</span>' : '') +
+      (past ? '<span class="edaytag past">지난 날짜</span>' : '') +
+      '</span>' +
+      '<span class="etitle">' + esc(ev.title || '내전 모집') + '</span>' +
+      '<span class="grow"></span>' +
+      '<span class="ebadge ' + (open ? 'open' : 'closed') + '">' + (open ? '모집중' : '마감') + '</span>' +
+      '<span class="ecount">' + c.n + ' / ' + c.target + '명' +
+      (c.wait ? '<em>대기 ' + c.wait + '명</em>' : '') + '</span>' +
+      '</div>';
+
+    /* 참가 신청 — 등록된 선수 중 아직 이 모집에 없는 사람 */
+    const inEvent = {};
+    players.forEach(p => { inEvent[p.id] = true; });
+    const affSel = state.eventAff[ev.id] || '';
+    const pool = state.players
+      .filter(p => p && !inEvent[p.id] && (!affSel || affOf(p).indexOf(affSel) >= 0))
+      .slice()
+      .sort((a, b) => String(a.nickname).localeCompare(String(b.nickname), 'ko'));
+    const pickOpts = '<option value="">— 선수 선택 —</option>' + pool.map(p =>
+      '<option value="' + esc(p.id) + '"' + (state.eventPick[ev.id] === p.id ? ' selected' : '') + '>' +
+      esc(p.nickname) + ' · ' + esc(POS_KO[p.main_pos] || '') +
+      (affOf(p).length ? ' · ' + esc(affOf(p).join('/')) : '') +
+      '</option>').join('');
+
+    const signup = open
+      ? '<div class="esignup">' +
+        (state.affiliations.length
+          ? '<select class="select esel" data-event-aff="' + esc(ev.id) + '" aria-label="소속 필터">' +
+            '<option value="">소속 전체</option>' +
+            state.affiliations.map(a => '<option value="' + esc(a) + '"' +
+              (affSel === a ? ' selected' : '') + '>' + esc(a) + '</option>').join('') +
+            '</select>'
+          : '') +
+        '<select class="select esel esel-player" data-event-pick="' + esc(ev.id) + '"' +
+        ' aria-label="참가할 선수 선택"' + (pool.length ? '' : ' disabled') + '>' +
+        (pool.length ? pickOpts : '<option value="">신청할 선수가 없습니다</option>') +
+        '</select>' +
+        '<button type="button" class="btn primary small" data-action="event-join"' +
+        ' data-event="' + esc(ev.id) + '"' + (pool.length ? '' : ' disabled') + '>참가 신청</button>' +
+        '</div>' +
+        (pool.length ? '' : '<p class="esignup-none">' +
+          (state.players.length
+            ? (affSel ? esc(affSel) + ' 소속 선수는 모두 신청했습니다.' : '등록된 선수가 모두 신청했습니다.')
+            : '등록된 선수가 없습니다. 플레이어 탭에서 먼저 등록해 주세요.') + '</p>')
+      : '<p class="esignup-none">마감된 모집입니다. 다시 열면 참가 신청·취소를 할 수 있습니다.</p>';
+
+    const acts = [];
+    if (host) {
+      acts.push('<button type="button" class="btn ghost small" data-action="event-balance" data-event="' + esc(ev.id) + '"' +
+        (players.length ? '' : ' disabled') + '>⚡ 이 인원으로 팀 짜기</button>');
+      acts.push(open
+        ? '<button type="button" class="btn ghost small" data-action="event-status" data-event="' + esc(ev.id) + '" data-status="closed">모집 마감</button>'
+        : '<button type="button" class="btn ghost small" data-action="event-status" data-event="' + esc(ev.id) + '" data-status="open">다시 열기</button>');
+    } else {
+      acts.push('<span class="ehint">🎮 모집 마감·팀 짜기는 개최자 모드에서</span>');
+    }
+    if (isAdmin()) {
+      acts.push('<span class="grow"></span>');
+      acts.push('<button type="button" class="btn danger small" data-action="event-delete" data-event="' + esc(ev.id) + '">삭제</button>');
+    }
+
+    return '<article class="ecard' + (open ? ' is-open' : ' is-closed') + (past ? ' is-past' : '') + '">' +
+      head +
+      '<div class="echips">' +
+      (players.length
+        ? players.map(chipHtml).join('')
+        : '<span class="echip none">아직 신청한 선수가 없습니다 — 첫 번째로 신청해 보세요</span>') +
+      '</div>' +
+      signup +
+      '<div class="eactions">' + acts.join('') + '</div>' +
+      '</article>';
+  }
+
+  function renderEvents() {
+    const root = $('#eventsRoot');
+    if (!root) return;
+    const meta = $('#eventsMeta');
+    const list = state.events.slice().sort(cmpEventRows);
+    const openCount = state.events.filter(e => e.status === 'open' && !eventPast(e)).length;
+    if (meta) {
+      meta.textContent = state.eventsMissing ? 'DB 패치 필요' : (openCount ? '모집중 ' + openCount + '개' : '모집 없음');
+    }
+
+    const warn = state.eventsMissing
+      ? '<div class="banner"><span>⚠️</span><div><b>모집 기능이 아직 DB에 없습니다.</b><br>' +
+        'Supabase 대시보드 → SQL Editor 에서 <code>patch-events.sql</code> 내용을 붙여넣고 RUN 하면 이 화면에서 바로 모집을 열 수 있습니다. ' +
+        '<a href="' + PATCH_EVENTS_URL + '" target="_blank" rel="noopener">patch-events.sql 보기</a>' +
+        (state.eventsError ? '<br><small style="opacity:.72">' + esc(state.eventsError) + '</small>' : '') +
+        '</div></div>'
+      : '';
+
+    if (state.eventsMissing) { root.innerHTML = warn; return; }
+
+    const top = canHost()
+      ? eventFormHtml()
+      : '<div class="role-banner">🔒 <b>구경 모드</b> — 참가 신청·취소는 누구나 할 수 있습니다. ' +
+        '모집 <b>열기·마감·팀 짜기</b>는 개최자 모드, 모집 <b>삭제</b>는 관리자 모드에서 열립니다.</div>';
+
+    const body = list.length
+      ? '<div class="event-list">' + list.map(eventCardHtml).join('') + '</div>'
+      : '<div class="empty"><div class="big">📅</div><h3>아직 열린 모집이 없습니다</h3>' +
+        '<p>' + (canHost()
+          ? '위에서 날짜와 인원을 정해 <b>모집 열기</b>를 누르면, 참가자가 자기 이름으로 신청합니다.'
+          : '개최자·관리자가 모집을 열면 여기에서 참가 신청할 수 있습니다.') + '</p></div>';
+
+    root.innerHTML = warn + top + body;
+    bindEventForm();
+  }
+
+  /** 모집 열기 폼 — 입력값을 state 에 저장해 다른 조작 뒤에도 남깁니다. */
+  function bindEventForm() {
+    const pairs = [['#evDate', 'date'], ['#evTime', 'time'], ['#evTarget', 'target'], ['#evTitle', 'title']];
+    pairs.forEach(pair => {
+      const el = $(pair[0]);
+      if (!el) return;
+      el.addEventListener('input', () => {
+        const f = eventFormValues();
+        f[pair[1]] = pair[1] === 'target' ? Number(el.value) : el.value;
+      });
+    });
+  }
+
+  async function createEvent() {
+    if (!requireHost('모집 열기')) return;
+    const f = eventFormValues();
+    const dateEl = $('#evDate'), timeEl = $('#evTime'), titleEl = $('#evTitle'), targetEl = $('#evTarget');
+    const date = (dateEl ? dateEl.value : f.date) || '';
+    const time = ((timeEl ? timeEl.value : f.time) || '').trim();
+    const title = ((titleEl ? titleEl.value : f.title) || '').trim();
+    const target = Number((targetEl ? targetEl.value : f.target) || 10);
+    const err = $('#evErr');
+
+    if (!date) { if (err) err.textContent = '날짜를 선택하세요.'; return; }
+    if (!target || target < 2 || target > 30) { if (err) err.textContent = '목표 인원은 2 ~ 30명으로 정하세요.'; return; }
+    if (title.length > 60) { if (err) err.textContent = '제목·메모는 60자까지입니다.'; return; }
+    if (err) err.textContent = '';
+
+    state.eventForm = { date: date, time: time, title: title, target: target };
+    try {
+      const row = await api.createEvent(state.passcode, { date: date, time: time, title: title, target: target });
+      await loadEvents();
+      renderEvents();
+      const when = row && row.event_date ? eventWhenLabel(row) : eventWhenLabel({ event_date: date });
+      toast(when + (time ? ' ' + time : '') + ' 모집을 열었습니다.', 'ok');
+    } catch (e) {
+      console.error(e);
+      if (isMissingEventsDb(e)) { state.eventsMissing = true; renderEvents(); }
+      toast('모집 열기 실패: ' + eventErrText(e), 'err');
+    }
+  }
+
+  async function joinEvent(eventId) {
+    const sel = document.querySelector('[data-event-pick="' + eventId + '"]');
+    const playerId = sel ? sel.value : '';
+    if (!playerId) { toast('참가할 선수를 먼저 선택하세요.', 'err'); return; }
+    const p = state.players.find(x => x.id === playerId);
+    try {
+      await api.joinEvent(eventId, playerId);
+      state.eventPick[eventId] = '';
+      await loadEvents();
+      renderEvents();
+      toast((p ? p.nickname + ' 님을 ' : '') + '참가 명단에 올렸습니다.', 'ok');
+    } catch (e) {
+      console.error(e);
+      if (isMissingEventsDb(e)) { state.eventsMissing = true; renderEvents(); }
+      toast('참가 신청 실패: ' + eventErrText(e), 'err');
+    }
+  }
+
+  async function leaveEvent(eventId, playerId) {
+    const p = state.players.find(x => x.id === playerId);
+    try {
+      await api.leaveEvent(eventId, playerId);
+      await loadEvents();
+      renderEvents();
+      toast((p ? p.nickname + ' 님을 ' : '') + '참가 명단에서 뺐습니다.', 'ok');
+    } catch (e) {
+      console.error(e);
+      if (isMissingEventsDb(e)) { state.eventsMissing = true; renderEvents(); }
+      toast('참가 취소 실패: ' + eventErrText(e), 'err');
+    }
+  }
+
+  async function setEventStatus(eventId, status) {
+    if (!requireHost(status === 'closed' ? '모집 마감' : '모집 다시 열기')) return;
+    try {
+      await api.setEventStatus(state.passcode, eventId, status);
+      await loadEvents();
+      renderEvents();
+      toast(status === 'closed' ? '모집을 마감했습니다.' : '모집을 다시 열었습니다.', 'ok');
+    } catch (e) {
+      console.error(e);
+      if (isMissingEventsDb(e)) { state.eventsMissing = true; renderEvents(); }
+      toast('상태 변경 실패: ' + eventErrText(e), 'err');
+    }
+  }
+
+  async function deleteEvent(eventId) {
+    if (!requireAdmin('모집 삭제')) return;
+    const ev = state.events.find(e => e.id === eventId);
+    const ok = await confirmDialog({
+      title: '모집 삭제', danger: true, okText: '삭제',
+      message: (ev ? '<b>' + esc(eventWhenLabel(ev)) + (eventTimeText(ev) ? ' ' + esc(eventTimeText(ev)) : '') + '</b> 모집' : '이 모집') +
+        '과 참가 신청 명단이 함께 지워집니다.<br>지난 경기 기록은 그대로 남습니다. 계속할까요?'
+    });
+    if (!ok) return;
+    try {
+      await api.deleteEvent(state.passcode, eventId);
+      await loadEvents();
+      renderEvents();
+      toast('모집을 삭제했습니다.', 'ok');
+    } catch (e) {
+      console.error(e);
+      if (isMissingEventsDb(e)) { state.eventsMissing = true; renderEvents(); }
+      toast('삭제 실패: ' + eventErrText(e), 'err');
+    }
+  }
+
+  /** 모집된 선수(선착순 최대 10명)를 밸런싱 탭의 선택 인원으로 옮깁니다. */
+  function eventToBalance(eventId) {
+    if (!requireHost('이 인원으로 팀 짜기')) return;
+    const ev = state.events.find(e => e.id === eventId);
+    if (!ev) { toast('모집을 찾을 수 없습니다. 새로고침해 주세요.', 'err'); return; }
+    const players = eventSignupPlayers(ev).slice(0, 10);
+    if (!players.length) { toast('아직 신청한 선수가 없습니다.', 'err'); return; }
+
+    state.selected = new Set(players.map(p => p.id));
+    state.pins = {};
+    state.nextUp = new Set();
+    state.poolAff = '';
+    state.results = null;
+    state.resultsError = '';
+    setView('balance');
+    renderBalance();
+
+    if (players.length < 10) {
+      toast('신청 ' + players.length + '명을 선택했습니다. 10명이 모이면 밸런싱할 수 있습니다.', 'err');
+      return;
+    }
+    runBalance(true);
+    toast('선착순 10명을 선택해 밸런싱했습니다.', 'ok');
   }
 
   /* ---------------------------------------------------------
@@ -2256,6 +2757,7 @@
     renderHistory();
     renderMvp();
     renderPlayers();
+    renderEvents();
     syncVoteTicker();
   }
 
@@ -2454,7 +2956,7 @@
   }
 
   function setView(name) {
-    if (['balance', 'sets', 'history', 'players', 'mvp'].indexOf(name) < 0) name = 'balance';
+    if (['balance', 'sets', 'history', 'players', 'mvp', 'events'].indexOf(name) < 0) name = 'balance';
     state.view = name;
     $$('.view').forEach(el => { el.hidden = el.dataset.view !== name; });
     $$('.tab').forEach(b => b.classList.toggle('active', b.dataset.view === name));
@@ -2463,6 +2965,7 @@
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
     if (name === 'mvp') renderMvp();   // 쉬는 동안 10분이 지났을 수 있어 다시 그림
+    if (name === 'events') renderEvents();
     syncVoteTicker();
   }
 
@@ -2479,7 +2982,7 @@
       state.players = state.players || [];
       state.matches = state.matches || [];
     }
-    await Promise.all([loadVotes(), loadAffiliations()]);
+    await Promise.all([loadVotes(), loadAffiliations(), loadEvents()]);
     state.loading = false;
     renderAll();
   }
@@ -3137,6 +3640,7 @@
       case 'toggle-player': togglePlayer(el.dataset.id); break;
       case 'go-players': setView('players'); break;
       case 'go-balance': setView('balance'); break;
+      case 'go-events': setView('events'); break;
       case 'go-sets': setView('sets'); break;
       case 'apply': applyResult(Number(el.dataset.idx)); break;
       case 'set-tab': state.activeSet = Number(el.dataset.i); renderDraft(); break;
@@ -3189,6 +3693,12 @@
       case 'aff-del': deleteAffiliation(el.dataset.name); break;
       case 'demo': seedDemo(); break;
       default: break;
+      case 'event-create': createEvent(); break;
+      case 'event-join': joinEvent(el.dataset.event); break;
+      case 'event-leave': leaveEvent(el.dataset.event, el.dataset.player); break;
+      case 'event-status': setEventStatus(el.dataset.event, el.dataset.status); break;
+      case 'event-delete': deleteEvent(el.dataset.event); break;
+      case 'event-balance': eventToBalance(el.dataset.event); break;
     }
   }
 
@@ -3259,9 +3769,20 @@
 
     document.addEventListener('change', e => {
       const t = e.target;
-      if (t && t.getAttribute && t.getAttribute('data-pin-pos')) {
+      if (!t || !t.getAttribute) return;
+      if (t.getAttribute('data-pin-pos')) {
         setPin(t.getAttribute('data-pin-pos'), 'pos', t.value);
+        return;
       }
+      const affFor = t.getAttribute('data-event-aff');
+      if (affFor) {
+        state.eventAff[affFor] = t.value || '';
+        state.eventPick[affFor] = '';
+        renderEvents();
+        return;
+      }
+      const pickFor = t.getAttribute('data-event-pick');
+      if (pickFor) state.eventPick[pickFor] = t.value || '';
     });
 
     const addP = $('#addPlayer');

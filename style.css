@@ -1231,3 +1231,74 @@ body:not(.is-host) .viewer-hint{display:inline}
 [data-theme="light"] .mvp-timer.live{color:var(--green-ink);background:rgba(46,230,168,.16)}
 [data-theme="light"] .adv-toggle.on{color:var(--blue-ink)}
 [data-theme="light"] .hwhen .htime{color:var(--text-dim)}
+
+/* ============================================================
+   📅 내전 모집
+   ============================================================ */
+/* ---------- 모집 열기 (개최자·관리자) ---------- */
+.enew .panel-head{margin-bottom:12px}
+.enew .panel-head .count{font-size:10.5px}
+.enew-grid{display:grid;grid-template-columns:1.1fr .9fr .8fr 1.7fr;gap:10px;align-items:end}
+.enew-grid .field{margin-bottom:0}
+.enew-foot{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px}
+.enew-foot .err{margin:0;min-height:0;flex:1;min-width:120px}
+.enew-foot .ehint b{color:var(--gold)}
+
+/* ---------- 모집 카드 목록 ---------- */
+.event-list{display:grid;gap:12px}
+.ecard{border:1px solid var(--line);border-radius:16px;background:var(--g-cardwrap);overflow:hidden}
+.ecard.is-past{opacity:.7}
+.ecard.is-closed{border-color:var(--line-2)}
+.ecard-top{display:flex;align-items:center;gap:10px;padding:11px 14px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.edate{display:inline-flex;align-items:baseline;gap:6px;font-variant-numeric:tabular-nums;flex-wrap:wrap}
+.edate b{font-size:16px;font-weight:900;letter-spacing:-.02em}
+.edate .eweek{font-size:11.5px;font-weight:700;color:var(--muted)}
+.edate .etime{font-size:12px;font-weight:800;color:var(--text-dim);padding:2px 7px;border-radius:7px;background:var(--w05);border:1px solid var(--w06);font-variant-numeric:tabular-nums}
+.edate .edaytag{font-size:10.5px;font-weight:900;padding:2px 7px;border-radius:999px;color:var(--blue-soft);background:rgba(61,123,255,.12);border:1px solid rgba(61,123,255,.3)}
+.edate .edaytag.past{color:var(--muted);background:var(--w05);border-color:var(--line)}
+.etitle{font-size:13.5px;font-weight:800;color:var(--text-dim);max-width:min(46vw,320px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ecard-top .grow{flex:1}
+.ebadge{font-size:11px;font-weight:800;padding:3px 9px;border-radius:999px;border:1px solid var(--line-2);color:var(--muted);white-space:nowrap}
+.ebadge.open{color:var(--green);border-color:rgba(46,230,168,.4);background:rgba(46,230,168,.12)}
+.ebadge.closed{color:var(--muted);background:var(--w05)}
+.ecount{font-size:12px;font-weight:800;font-variant-numeric:tabular-nums;color:var(--text-dim);white-space:nowrap}
+.ecount em{font-style:normal;font-size:11px;font-weight:800;color:var(--gold);margin-left:2px}
+
+/* 참가자 칩 */
+.echips{display:flex;flex-wrap:wrap;gap:6px;padding:12px 14px}
+.echip{display:inline-flex;align-items:center;gap:4px;font-size:12.5px;font-weight:700;
+  padding:5px 8px 5px 9px;border-radius:999px;border:1px solid var(--line-2);
+  background:var(--w03);color:var(--text-dim);max-width:100%}
+.echip .pos-ico{width:14px;height:14px;flex:none}
+.echip b{font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.echip .echip-aff{font-size:10px;font-weight:700;color:var(--muted);white-space:nowrap}
+.echip.wait{border-style:dashed;color:var(--muted);background:transparent}
+.echip .echip-wait{font-size:10px;font-weight:900;color:var(--gold)}
+.echip.none{color:var(--muted);border-style:dashed;font-weight:600}
+.echip-x{border:none;background:transparent;color:inherit;opacity:.5;cursor:pointer;
+  font-size:10px;line-height:1;padding:0 1px;transition:.15s}
+.echip-x:hover{opacity:1;color:var(--red-soft)}
+
+/* 참가 신청 */
+.esignup{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:0 14px 12px}
+.esignup .esel{font-size:12px;padding:7px 9px;border-radius:9px}
+.esignup .esel-player{flex:1;min-width:170px}
+.esignup-none{margin:0;padding:0 14px 12px;font-size:11.5px;color:var(--muted)}
+
+/* 개최자·관리자 버튼 */
+.eactions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 14px;border-top:1px solid var(--line);background:var(--scrim2)}
+.eactions .grow{flex:1}
+.ehint{font-size:11.5px;color:var(--muted)}
+
+[data-theme="light"] .ebadge.open{color:var(--green-ink)}
+[data-theme="light"] .edate .edaytag{color:var(--blue-ink)}
+[data-theme="light"] .echip-x:hover{color:var(--red-soft)}
+
+@media (max-width:820px){
+  .enew-grid{grid-template-columns:1fr 1fr}
+  .enew-grid .field:nth-child(4){grid-column:1 / -1}
+  .esignup .esel{flex:1 1 100%}
+  .esignup .btn{width:100%}
+  .etitle{max-width:100%;flex-basis:100%}
+  .ecard-top .ebadge{margin-left:auto}
+}
