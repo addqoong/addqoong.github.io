@@ -3,8 +3,8 @@
 롤 내전(커스텀 게임)을 위한 10인 팀 밸런싱 + 피어리스 챔피언 트래커.
 설치 없이 브라우저에서 바로 열리는 정적 웹앱입니다.
 
-- 사이트: **https://addqoong.github.io/lol-custom/**
-- 저장소: **https://github.com/addqoong/lol-custom**
+- 사이트: **https://addqoong.github.io/**
+- 저장소: **https://github.com/addqoong/addqoong.github.io**
 
 ---
 
