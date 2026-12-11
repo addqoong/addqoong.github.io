@@ -602,6 +602,7 @@ input[type=date]:focus,input[type=text]:focus,input[type=password]:focus{outline
 .tr:first-child{border-top:none}
 .tr.th{background:var(--w03);font-size:11px;letter-spacing:.04em;color:var(--muted);font-weight:700}
 .tr:not(.th):hover{background:var(--w025)}
+body:not(.is-admin) .tr{grid-template-columns:1.4fr .9fr .9fr .8fr .7fr .7fr .55fr 1.3fr}
 .tr .nick{font-weight:700;font-size:13.5px;display:flex;align-items:center;gap:7px;min-width:0}
 .tr .nick .av{width:26px;height:26px;border-radius:8px;background:var(--g-avatar);display:grid;place-items:center;font-size:12px;font-weight:800;color:var(--text-dim);flex:none}
 .tr .nick span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -1058,3 +1059,95 @@ input[type=date]:focus,input[type=text]:focus,input[type=password]:focus{outline
   font-size:15px;line-height:1;cursor:pointer;transition:.16s;
 }
 .theme-btn:hover{background:var(--w07);color:var(--text)}
+
+/* ============================================================
+   간소화 UI — 기록 한 줄 요약 · 최근 세트 MVP · 세부 설정 · 선수 추가 패널
+   ============================================================ */
+.grow{flex:1}
+
+/* ---------- ⚙️ 세부 설정 (밸런싱) ---------- */
+.adv-panel{
+  margin-top:14px;padding:14px;border:1px dashed var(--line-2);border-radius:14px;
+  background:var(--w02);display:flex;flex-direction:column;gap:14px;
+}
+.adv-panel[hidden]{display:none}
+.adv-panel .pin-panel{margin-top:0;border:none;background:transparent;padding:0}
+.adv-toggle.on{border-color:rgba(99,164,255,.5);color:var(--blue-soft)}
+.adv-hint{font-size:11.5px;color:var(--muted)}
+.balance-bar .grow{flex:1}
+.balance-bar{align-items:center}
+
+/* ---------- 기록: 한 줄 요약 + 상세보기 ---------- */
+.hsum{display:flex;align-items:center;gap:10px;padding:11px 16px;flex-wrap:wrap}
+.hwhen{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-variant-numeric:tabular-nums}
+.hwhen b{font-weight:800}
+.hwhen .hweek{font-size:11.5px;font-weight:700;color:var(--muted)}
+.hwhen .htime{
+  font-size:11.5px;font-weight:800;color:var(--text-dim);font-variant-numeric:tabular-nums;
+  padding:2px 7px;border-radius:7px;background:var(--w05);border:1px solid var(--w06);
+}
+.htitle{
+  font-size:13px;font-weight:800;color:var(--text-dim);
+  max-width:min(48vw,340px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.hsum .grow{flex:1}
+.htoggle{min-width:78px}
+.hcard.open{border-color:var(--line-2)}
+.hdetail{border-top:1px solid var(--line)}
+.hmeta{display:flex;align-items:center;gap:8px;padding:11px 16px 0;flex-wrap:wrap}
+.hmeta-note{font-size:11.5px;color:var(--muted);font-weight:600}
+.hsets-list{border-top:1px dashed var(--w05);margin-top:11px}
+.hdetail-empty{font-size:12px;color:var(--muted);padding:2px 16px 12px;margin:0}
+
+/* ---------- MVP: 가장 최근 세트 1개 + 10분 제한 ---------- */
+.mvpnow{border:1px solid var(--line);border-radius:16px;background:var(--g-cardwrap);overflow:hidden}
+.mvpnow-head{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.mvpnow-tag{
+  font-size:11px;font-weight:800;letter-spacing:.01em;padding:3px 9px;border-radius:999px;
+  background:rgba(99,164,255,.14);color:var(--blue-soft);border:1px solid rgba(61,123,255,.3);
+}
+.mvpnow-when{font-size:13.5px;font-weight:800;font-variant-numeric:tabular-nums}
+.mvpnow-note{font-size:12px;color:var(--muted);font-weight:700}
+.mvpnow-total{font-size:12px;font-weight:800;color:var(--text-dim);font-variant-numeric:tabular-nums}
+.mvpnow-final{
+  font-size:12.5px;font-weight:800;color:var(--gold-ink2);padding:4px 11px;border-radius:999px;
+  background:rgba(255,200,87,.12);border:1px solid rgba(255,200,87,.35);
+}
+.mvpnow .setcard{border:none;border-radius:0;background:transparent}
+.mvpnow-foot{margin:0;padding:11px 14px;border-top:1px solid var(--line);font-size:11.5px;color:var(--muted);line-height:1.6}
+.mvpnow-foot b{color:var(--text-dim)}
+.mvp-timer{
+  display:inline-flex;align-items:center;gap:3px;font-size:11.5px;font-weight:800;
+  font-variant-numeric:tabular-nums;padding:2px 8px;border-radius:999px;
+  background:rgba(46,230,168,.12);color:var(--green);border:1px solid rgba(46,230,168,.32);
+}
+.mvp-timer.urgent{background:rgba(255,61,104,.12);color:var(--red-soft);border-color:rgba(255,61,104,.35)}
+.mvp-timer.done{background:var(--w05);color:var(--muted);border-color:var(--line)}
+.mvp-timer.open{background:var(--w05);color:var(--text-dim);border-color:var(--line)}
+.mvpnow .mvp-timer.live{font-size:13px;padding:4px 11px}
+.mvp-cand:disabled{cursor:default}
+.mvp-box.closed .mvp-cand:hover{border-color:var(--line);color:var(--text-dim)}
+
+/* ---------- 선수 추가 패널 (플레이어 탭 인라인) ---------- */
+.addpanel{
+  border:1px solid rgba(99,164,255,.35);border-radius:14px;background:rgba(61,123,255,.05);
+  padding:12px 14px;margin-bottom:14px;
+}
+.addpanel-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:11px}
+.addpanel-head b{font-size:13px;font-weight:800}
+.addpanel-head span{font-size:11.5px;color:var(--muted)}
+.addpanel-head .btn{margin-left:auto}
+.addpanel-body{padding:0 2px}
+.addpanel-foot{display:flex;justify-content:flex-end;gap:8px;margin-top:11px}
+
+/* ---------- 구경 모드에서는 관리자용 안내를 감춥니다 ---------- */
+.admin-hint,.admin-hint-block{display:none}
+body.is-admin .admin-hint{display:inline}
+body.is-admin .admin-hint-block{display:block}
+
+/* ---------- 라이트 테마 보정 ---------- */
+[data-theme="light"] .mvpnow-tag{color:var(--blue-ink);background:rgba(61,123,255,.1)}
+[data-theme="light"] .mvpnow-final{color:var(--gold-ink2);background:rgba(255,200,87,.2)}
+[data-theme="light"] .mvp-timer.live{color:var(--green-ink);background:rgba(46,230,168,.16)}
+[data-theme="light"] .adv-toggle.on{color:var(--blue-ink)}
+[data-theme="light"] .hwhen .htime{color:var(--text-dim)}

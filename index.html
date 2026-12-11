@@ -3,23 +3,23 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#070912">
+<meta name="theme-color" content="#f6f2ea">
 <script>
-  /* 첫 페인트 전에 저장된 테마를 적용합니다. (기본: 다크)
-     저장 값은 JSON 문자열이라 따옴표가 붙을 수 있어 light 포함 여부로 판단합니다. */
+  /* 첫 페인트 전에 저장된 테마를 적용합니다. (기본: 라이트·따뜻한 크림)
+     저장 값이 'dark' 일 때만 다크로 열고, 저장 값이 없는 첫 방문은 라이트로 엽니다. */
   try {
     var __t = String(localStorage.getItem('lolcustom.v1.theme') || '');
-    document.documentElement.setAttribute('data-theme', __t.indexOf('light') >= 0 ? 'light' : 'dark');
-  } catch (e) { document.documentElement.setAttribute('data-theme', 'dark'); }
+    document.documentElement.setAttribute('data-theme', __t.indexOf('dark') >= 0 ? 'dark' : 'light');
+  } catch (e) { document.documentElement.setAttribute('data-theme', 'light'); }
 </script>
 <title>LOL CUSTOM — 롤 내전 밸런서 · 피어리스</title>
 <meta name="description" content="롤 내전 팀 밸런싱과 피어리스 챔피언 기록을 한 화면에서. 10인 로스터 자동 팀 분배, 세트별 챔피언 잠금, 전적과 승률까지.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Cpath d='M20 2 L36 11 V29 L20 38 L4 29 V11 Z' fill='%233d7bff'/%3E%3Cpath d='M17 11 L26 20 L17 29 Z' fill='%230b1020'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css?v=20261211g">
+<link rel="stylesheet" href="style.css?v=20261211h">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="config.js?v=20261211g"></script>
-<script src="champions.js?v=20261211g"></script>
-<script src="app.js?v=20261211g" defer></script>
+<script src="config.js?v=20261211h"></script>
+<script src="champions.js?v=20261211h"></script>
+<script src="app.js?v=20261211h" defer></script>
 </head>
 <body>
 
@@ -84,10 +84,9 @@
       </div>
       <div class="aff-filter" id="poolAff"></div>
       <div class="pool" id="pool"></div>
-      <div class="pin-panel" id="pinPanel"></div>
       <div class="wait-panel" id="waitPanel" hidden></div>
 
-      <div class="balance-bar">
+      <div class="adv-panel" id="advPanel" hidden>
         <div class="weight">
           <div class="weight-top">
             <span class="weight-title">티어 반영 비중</span>
@@ -96,6 +95,13 @@
           <input type="range" id="weightInput" min="0" max="100" step="5" value="50" aria-label="티어 반영 비중">
           <div class="weight-scale"><span>최고티어 중심</span><span>현재티어 중심</span></div>
         </div>
+        <div class="pin-panel" id="pinPanel"></div>
+      </div>
+
+      <div class="balance-bar">
+        <button class="btn ghost small adv-toggle" id="advToggle" type="button" aria-expanded="false" aria-controls="advPanel">⚙️ 세부 설정</button>
+        <span class="adv-hint">티어 비중 · 팀/포지션 고정</span>
+        <span class="grow"></span>
         <button class="btn primary big" id="runBalance" type="button" disabled>밸런싱 시작</button>
       </div>
     </div>
@@ -129,7 +135,7 @@
     <div class="view-head">
       <div>
         <h1>세트 MVP 투표</h1>
-        <p class="lede">경기를 고르고 세트마다 MVP를 뽑아 주세요. 참가자·구경꾼 누구나 투표할 수 있고, 한 브라우저당 세트마다 1표입니다.</p>
+        <p class="lede">가장 최근에 저장된 세트 하나만 열립니다. 저장된 뒤 <b>10분 동안</b> 참가자·구경꾼 누구나 투표할 수 있고, 한 브라우저당 1표입니다.</p>
       </div>
       <div class="head-chip" id="mvpMeta"></div>
     </div>
@@ -141,7 +147,7 @@
     <div class="view-head">
       <div>
         <h1>경기 기록</h1>
-        <p class="lede">저장된 내전과 세트별 픽, 최종 스코어를 봅니다.</p>
+        <p class="lede">저장된 내전 목록입니다. <b>상세보기</b>를 누르면 라인업·스코어·세트별 픽이 펼쳐집니다.</p>
       </div>
       <div class="head-chip" id="historyMeta"></div>
     </div>

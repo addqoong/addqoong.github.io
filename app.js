@@ -69,6 +69,35 @@
     const p = String(iso).slice(0, 10).split('-');
     return p.length === 3 ? p[0] + '.' + p[1] + '.' + p[2] : iso;
   }
+
+  /* --- 한국 시간(Asia/Seoul) 표기 · MVP 투표 제한 시간 --- */
+  const KST_MS = 9 * 60 * 60 * 1000;
+  const VOTE_WINDOW_MS = 10 * 60 * 1000;
+  const WEEK_KO = ['일', '월', '화', '수', '목', '금', '토'];
+
+  /** ISO 시각 → 한국 시간 조각 { date: '2026.12.11', week: '금', time: '17:18' } */
+  function kstParts(iso) {
+    const ms = Date.parse(iso || '');
+    if (!ms) return null;
+    const d = new Date(ms + KST_MS);
+    return {
+      date: d.getUTCFullYear() + '.' + pad2(d.getUTCMonth() + 1) + '.' + pad2(d.getUTCDate()),
+      week: WEEK_KO[d.getUTCDay()],
+      time: pad2(d.getUTCHours()) + ':' + pad2(d.getUTCMinutes())
+    };
+  }
+  /** 'YYYY-MM-DD' 의 요일 */
+  function weekOfDate(ymd) {
+    const p = String(ymd || '').split('-');
+    if (p.length !== 3) return '';
+    const d = new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
+    return isNaN(d.getTime()) ? '' : WEEK_KO[d.getDay()];
+  }
+  /** 남은 시간(ms) → 'MM:SS' */
+  function clockText(ms) {
+    const s = Math.max(0, Math.ceil(ms / 1000));
+    return pad2(Math.floor(s / 60)) + ':' + pad2(s % 60);
+  }
   function uid() {
     return 'lc_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   }
@@ -146,6 +175,12 @@
 
   /* --- 라이트 / 다크 테마 --- */
   const THEME_COLOR = { dark: '#070912', light: '#f6f2ea' };
+  /** 저장된 테마 — 저장 값이 'dark' 일 때만 다크, 저장 값이 없으면 라이트(크림)가 기본입니다. */
+  function savedTheme() {
+    let raw = '';
+    try { raw = String(localStorage.getItem(LS + 'theme') || ''); } catch (e) { raw = ''; }
+    return raw.indexOf('dark') >= 0 ? 'dark' : 'light';
+  }
   function currentTheme() {
     return document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
   }
@@ -463,7 +498,8 @@
           blue_picks: s.blue_picks || {},
           red_picks: s.red_picks || {},
           winner: s.winner,
-          swap: !!s.swap
+          swap: !!s.swap,
+          created_at: s.created_at || m.created_at
         }))
       }));
     },
@@ -559,7 +595,8 @@
     votes: new Map(),
     voteError: '',
     mvpCounts: new Map(),
-    mvpMatchId: null,
+    openMatches: new Set(),
+    addOpen: false,
     affiliations: [],
     affError: false,
     playerAff: '',
@@ -762,6 +799,38 @@
      --------------------------------------------------------- */
   function tallyFor(setId) { return state.votes.get(setId) || null; }
 
+  /** 세트가 저장된 시각(ms) — 세트에 created_at 이 없으면 경기 저장 시각을 씁니다. */
+  function setSavedAt(match, set) {
+    const ms = Date.parse((set && set.created_at) || (match && match.created_at) || '');
+    return isNaN(ms) ? 0 : ms;
+  }
+  /** MVP 투표 남은 시간(ms). 저장 시각을 모르면 열어 둡니다. */
+  function voteLeftMs(match, set) {
+    const at = setSavedAt(match, set);
+    if (!at) return Infinity;
+    return at + VOTE_WINDOW_MS - Date.now();
+  }
+  /** 저장된 지 10분이 지나면 투표를 닫습니다. */
+  function voteClosed(match, set) {
+    return voteLeftMs(match, set) <= 0;
+  }
+
+  /** 가장 최근에 저장된 세트 하나 (created_at 내림차순 · 같은 시각이면 마지막 세트) */
+  function latestSavedSet() {
+    let best = null;
+    state.matches.forEach(m => {
+      (m.sets || []).forEach(s => {
+        if (!s.id) return;
+        const at = setSavedAt(m, s);
+        const no = Number(s.set_no) || 0;
+        if (!best || at > best.at || (at === best.at && no > best.no)) {
+          best = { match: m, set: s, at: at, no: no };
+        }
+      });
+    });
+    return best;
+  }
+
   function voteCount(setId, nickname) {
     const t = tallyFor(setId);
     return t ? (t.get(norm(nickname)) || 0) : 0;
@@ -887,9 +956,16 @@
 
   function voteWidgetHtml(match, set, compact) {
     if (!set || !set.id) return '';
+    const closed = voteClosed(match, set);
+    const at = setSavedAt(match, set);
     const title = '\ud83d\udc51 Set ' + esc(set.set_no) + ' MVP';
-    const wrapOpen = '<div class="mvp-box' + (compact ? ' compact' : '') + '" data-set="' + esc(set.id) +
-      '" data-compact="' + (compact ? '1' : '0') + '">';
+    const timer = !at
+      ? '<span class="mvp-timer open">\u23f1\ufe0f 투표 열림</span>'
+      : (closed
+        ? '<span class="mvp-timer done">\ud83d\udd12 투표 마감 (10분 경과)</span>'
+        : '<span class="mvp-timer live" data-at="' + at + '">\u23f1\ufe0f ' + clockText(voteLeftMs(match, set)) + ' 남음</span>');
+    const wrapOpen = '<div class="mvp-box' + (compact ? ' compact' : '') + (closed ? ' closed' : '') +
+      '" data-set="' + esc(set.id) + '" data-compact="' + (compact ? '1' : '0') + '">';
 
     if (state.voteError) {
       return wrapOpen +
@@ -910,10 +986,11 @@
 
     const head = '<div class="mvp-head">' +
       '<span class="mvp-title">' + title + '</span>' +
+      timer +
       '<span class="mvp-meta">' +
       (total ? total + '표' : '아직 표 없음') +
       (leaderNames.length ? ' \u00b7 \ud83d\udc51 MVP ' + esc(leaderNames.join(', ')) + ' ' + L.votes + '표' : '') +
-      (mine ? ' \u00b7 내 선택 ' + esc(mine) : '') +
+      (mine && !closed ? ' \u00b7 내 선택 ' + esc(mine) : '') +
       '</span></div>';
 
     const rows = cands.map(c => {
@@ -921,27 +998,39 @@
       const isMine = !!mine && norm(mine) === norm(c.nickname);
       const isLeader = n > 0 && n === L.votes;
       const pct = total ? Math.max(4, Math.round((n / total) * 100)) : 0;
-      return '<button type="button" class="mvp-cand ' + c.side +
-        (isMine ? ' mine' : '') + (isLeader ? ' leader' : '') + '"' +
+      const cls = 'mvp-cand ' + c.side + (isMine ? ' mine' : '') + (isLeader ? ' leader' : '');
+      const inner = '<span class="mvp-bar" style="width:' + pct + '%"></span>' +
+        '<span class="mvp-name">' + (isLeader ? '<span class="crown">\ud83d\udc51</span>' : '') + esc(c.nickname) +
+        (POS_KO[c.pos] ? '<small>' + esc(POS_KO[c.pos]) + '</small>' : '') + '</span>' +
+        '<span class="mvp-cnt">' + n + '</span>';
+      if (closed) {
+        return '<button type="button" class="' + cls + ' locked" disabled aria-disabled="true" title="10분 투표가 마감되었습니다">' + inner + '</button>';
+      }
+      return '<button type="button" class="' + cls + '"' +
         ' data-action="vote-mvp" data-set="' + esc(set.id) + '" data-nick="' + esc(c.nickname) + '"' +
         ' aria-pressed="' + (isMine ? 'true' : 'false') + '"' +
         ' title="' + esc(c.nickname) + '에게 투표">' +
-        '<span class="mvp-bar" style="width:' + pct + '%"></span>' +
-        '<span class="mvp-name">' + (isLeader ? '<span class="crown">\ud83d\udc51</span>' : '') + esc(c.nickname) +
-        (POS_KO[c.pos] ? '<small>' + esc(POS_KO[c.pos]) + '</small>' : '') + '</span>' +
-        '<span class="mvp-cnt">' + n + '</span>' +
-        '</button>';
+        inner + '</button>';
     }).join('');
+
+    const note = closed
+      ? '<p class="mvp-note">10분 투표가 마감되었습니다. 위 집계가 최종 결과입니다.</p>'
+      : '<p class="mvp-note">이름을 누르면 그 선수에게 투표합니다. 한 세트에 1표이고, 다른 선수를 누르면 표가 옮겨집니다.</p>';
 
     return wrapOpen + head +
       '<div class="mvp-cands">' + rows + '</div>' +
-      (compact ? '' : '<p class="mvp-note">이름을 누르면 그 선수에게 투표합니다. 한 세트에 1표이고, 다른 선수를 누르면 표가 옮겨집니다.</p>') +
+      (compact ? '' : note) +
       '</div>';
   }
 
   async function castVote(setId, nickname) {
     const found = findMatchBySet(setId);
     if (!found) { toast('세트 정보를 찾을 수 없습니다. 새로고침해 주세요.', 'err'); return; }
+    if (voteClosed(found.match, found.set)) {
+      toast('10분 투표가 마감되었습니다. 최종 집계만 볼 수 있습니다.', 'err');
+      refreshVotes();
+      return;
+    }
     if (state.voteError) { toast('투표 기능이 아직 서버에 없습니다. SQL 패치를 실행해 주세요.', 'err'); return; }
     const token = voterToken();
     const prev = myVoteOf(setId);
@@ -1003,56 +1092,105 @@
     const root = $('#mvpRoot');
     if (!root) return;
     const meta = $('#mvpMeta');
-    const matches = state.matches;
-    let total = 0;
-    state.votes.forEach(t => { t.forEach(v => { total += v; }); });
-    if (meta) meta.textContent = matches.length ? '총 ' + matches.length + '경기 \u00b7 ' + total + '표' : '경기 없음';
+    const latest = latestSavedSet();
+
+    if (meta) {
+      meta.textContent = latest
+        ? (voteClosed(latest.match, latest.set) ? '최근 세트 · 투표 마감' : '최근 세트 · 투표 중')
+        : '경기 없음';
+    }
 
     const warn = state.voteError
       ? '<div class="banner"><span>\u26a0\ufe0f</span><div><b>MVP 투표가 아직 서버에 없습니다.</b><br>' +
         'Supabase 대시보드 → SQL Editor 에서 <code>patch-2026-12-11.sql</code> 내용을 붙여넣고 RUN 하면 이 화면에서 바로 투표할 수 있습니다.</div></div>'
       : '';
 
-    if (!matches.length) {
+    if (!state.matches.length) {
       root.innerHTML = warn +
         '<div class="empty"><div class="big">\ud83d\udc51</div><h3>아직 저장된 경기가 없습니다</h3>' +
-        '<p>관리자가 경기를 저장하면 세트마다 MVP 투표를 열 수 있습니다.</p>' +
+        '<p>관리자가 경기를 저장하면 마지막 세트의 MVP 투표가 10분 동안 열립니다.</p>' +
         '<div class="row"><button class="btn ghost small" data-action="go-sets">세트 진행으로</button></div></div>';
+      syncVoteTicker();
       return;
     }
 
-    let sel = state.mvpMatchId;
-    if (!sel || !matches.some(m => m.id === sel)) sel = matches[0].id;
-    state.mvpMatchId = sel;
+    if (!latest) {
+      root.innerHTML = warn +
+        '<div class="empty"><div class="big">\u23f1\ufe0f</div><h3>아직 저장된 세트가 없습니다</h3>' +
+        '<p>관리자가 세트를 저장하면 그 세트의 MVP 투표가 10분 동안 열립니다.</p>' +
+        '<div class="row"><button class="btn ghost small" data-action="go-sets">세트 진행으로</button></div></div>';
+      syncVoteTicker();
+      return;
+    }
 
-    const chips = matches.slice(0, 40).map(m => {
-      const sets = m.sets || [];
-      const b = m.blue_score != null ? m.blue_score : sets.filter(s => s.winner === 'blue').length;
-      const r = m.red_score != null ? m.red_score : sets.filter(s => s.winner === 'red').length;
-      let v = 0;
-      sets.forEach(s => { v += setVoteTotal(s.id); });
-      return '<button type="button" class="mvpbar-chip' + (m.id === sel ? ' on' : '') + '" data-action="mvp-match" data-id="' + esc(m.id) + '">' +
-        '<b>' + fmtDate(m.played_on) + '</b>' +
-        '<span>' + b + ' : ' + r + ' \u00b7 ' + v + '표</span>' +
-        '</button>';
-    }).join('');
+    const m = latest.match;
+    const set = latest.set;
+    const when = kstParts(set.created_at || m.created_at || '');
+    const closed = voteClosed(m, set);
+    const L = setLeaders(set.id);
+    const leaderNames = mvpCandidates(m)
+      .filter(c => L.keys.indexOf(norm(c.nickname)) >= 0)
+      .map(c => c.nickname);
+    const total = setVoteTotal(set.id);
 
-    const match = matches.filter(m => m.id === sel)[0];
-    const sets = (match.sets || []).slice().sort((a, b) => a.set_no - b.set_no);
+    const head = '<div class="mvpnow-head">' +
+      '<span class="mvpnow-tag">가장 최근 세트</span>' +
+      '<b class="mvpnow-when">Set ' + esc(set.set_no) +
+        (when ? ' · ' + when.date + ' (' + when.week + ') ' + when.time : '') + '</b>' +
+      (m.note ? '<span class="mvpnow-note">' + esc(m.note) + '</span>' : '') +
+      '<span class="grow"></span>' +
+      (closed
+        ? '<span class="mvpnow-final">\ud83d\udc51 MVP ' +
+            (leaderNames.length ? esc(leaderNames.join(', ')) + ' · ' + L.votes + '표' : '없음') + '</span>'
+        : '<span class="mvpnow-total">' + (total ? '총 ' + total + '표' : '아직 표 없음') + '</span>') +
+      '</div>';
 
-    const head = '<div class="mvphead">' +
-      '<div class="mmatch">' + fmtDate(match.played_on) +
-      (match.note ? ' <span>' + esc(match.note) + '</span>' : '') + '</div>' +
-      '<div class="msides">' +
-      '<span class="b">' + esc((match.blue_team || []).map(x => x.nickname).join(' \u00b7 ')) + '</span>' +
-      '<span class="vs">VS</span>' +
-      '<span class="r">' + esc((match.red_team || []).map(x => x.nickname).join(' \u00b7 ')) + '</span>' +
-      '</div></div>';
+    const foot = closed
+      ? '<p class="mvpnow-foot">10분 투표가 마감되었습니다. 위 집계가 최종 결과입니다.</p>'
+      : '<p class="mvpnow-foot">이 세트가 저장된 뒤 <b>10분 동안만</b> 투표할 수 있습니다. 이름을 누르면 그 선수에게 투표됩니다.</p>';
 
-    root.innerHTML = warn + '<div class="mvpbar">' + chips + '</div>' + head +
-      (sets.length
-        ? sets.map(s => setVoteCard(match, s)).join('')
-        : '<div class="empty"><p>이 경기에는 저장된 세트가 없습니다.</p></div>');
+    root.innerHTML = warn + '<div class="mvpnow' + (closed ? ' closed' : '') + '">' + head +
+      setVoteCard(m, set) + foot + '</div>';
+    syncVoteTicker();
+  }
+
+  /* --- 10분 투표 타이머 (화면에 보이는 카운트다운만 1초마다 갱신) --- */
+  let voteTicker = null;
+
+  function timerShown(el) {
+    if (!el || el.closest('[hidden]')) return false;
+    const view = el.closest('.view');
+    return !view || !view.hidden;
+  }
+
+  function syncVoteTicker() {
+    const need = $$('.mvp-timer.live').some(timerShown);
+    if (need && !voteTicker) {
+      voteTicker = window.setInterval(tickVoteTimers, 1000);
+    } else if (!need && voteTicker) {
+      window.clearInterval(voteTicker);
+      voteTicker = null;
+    }
+  }
+
+  function tickVoteTimers() {
+    let expired = false;
+    $$('.mvp-timer.live').forEach(el => {
+      if (!timerShown(el)) return;
+      const at = Number(el.dataset.at || 0);
+      const left = at ? (at + VOTE_WINDOW_MS - Date.now()) : 0;
+      if (left > 0) {
+        el.textContent = '\u23f1\ufe0f ' + clockText(left) + ' 남음';
+        el.classList.toggle('urgent', left <= 60000);
+      } else {
+        el.textContent = '\ud83d\udd12 투표 마감 (10분 경과)';
+        el.classList.remove('live', 'urgent');
+        el.classList.add('done');
+        expired = true;
+      }
+    });
+    if (expired) { refreshVotes(); return; }
+    if (!$$('.mvp-timer.live').some(timerShown)) syncVoteTicker();
   }
 
   /* ---------------------------------------------------------
@@ -1737,15 +1875,13 @@
       '<div class="draft-foot">' +
       '<div class="left">' +
       '<button class="btn ghost small" data-action="copy-draft">📋 카톡/디코 복사</button>' +
-      '<button class="btn ghost small" data-action="reset-draft">초안 비우기</button>' +
-      (d.sets.length > 1 ? '<button class="btn ghost small" data-action="remove-set">이 세트 삭제</button>' : '') +
+      '<button class="btn ghost small admin-only" data-action="reset-draft">초안 비우기</button>' +
+      (d.sets.length > 1 ? '<button class="btn ghost small admin-only" data-action="remove-set">이 세트 삭제</button>' : '') +
       '</div>' +
       '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end">' +
-      '<span class="draft-note">' + (!state.admin
-        ? '저장·수정은 <b>관리자 모드</b>에서 가능합니다.'
-        : (d.matchId
+      '<span class="draft-note admin-hint">' + (d.matchId
           ? '이미 서버에 저장된 경기입니다. 「경기 저장」은 같은 경기를 업데이트합니다.'
-          : '세트 승리까지 정하면 저장할 수 있습니다.')) + '</span>' +
+          : '세트 승리까지 정하면 저장할 수 있습니다.') + '</span>' +
       '<button class="btn primary admin-only" data-action="save-match">경기 저장</button>' +
       '</div>' +
       '</div>';
@@ -1784,16 +1920,24 @@
         '<h3>아직 기록이 없습니다</h3>' +
         '<p>세트 진행 탭에서 경기를 저장하면 여기에 쌓입니다.</p>' +
         '<div class="row"><button class="btn ghost small" data-action="go-sets">세트 진행으로</button></div></div>';
+      syncVoteTicker();
       return;
     }
 
-    root.innerHTML = list.map((m, mi) => {
+    root.innerHTML = list.map(m => {
       const sets = m.sets || [];
       const mode = (sets[0] && sets[0].fear_mode) || m.fear_mode || 'fearless';
       const blue = m.blue_team || [];
       const red = m.red_team || [];
       const bScore = m.blue_score != null ? m.blue_score : sets.filter(s => s.winner === 'blue').length;
       const rScore = m.red_score != null ? m.red_score : sets.filter(s => s.winner === 'red').length;
+
+      const when = kstParts(m.created_at);
+      const dateLabel = m.played_on ? fmtDate(m.played_on) : (when ? when.date : '-');
+      const week = m.played_on ? weekOfDate(m.played_on) : (when ? when.week : '');
+      const timeLabel = when ? when.time : '';
+      const title = m.note || '내전';
+      const open = state.openMatches.has(m.id);
 
       const teamUl = (team) => '<ul>' + team.map(mem =>
         '<li>' + esc(mem.nickname) + ' <span>' + posLabel(mem.pos) + (mem.tier ? ' · ' + esc(mem.tier) : '') + '</span></li>'
@@ -1815,23 +1959,55 @@
           '</div>';
       }).join('');
 
-      return '<article class="hcard">' +
-        '<div class="hhead">' +
-        '<span class="hdate">' + fmtDate(m.played_on) + '</span>' +
+      const detail = '<div class="hdetail-inner">' +
+        '<div class="hmeta">' +
         '<span class="hscore"><span class="b">' + bScore + '</span><span class="c">:</span><span class="r">' + rScore + '</span></span>' +
         '<span class="hmode' + (mode === 'hard' ? ' hard' : '') + '">' + (mode === 'hard' ? '하드 피어리스' : '피어리스') + '</span>' +
-        (m.note ? '<span class="hdate" style="font-weight:600;color:var(--muted)">' + esc(m.note) + '</span>' : '') +
-        '<span class="grow"></span>' +
-        '<button class="btn tiny ghost" data-action="copy-match" data-id="' + esc(m.id) + '">📋 복사</button>' +
-        '<button class="btn tiny danger admin-only" data-action="del-match" data-id="' + esc(m.id) + '">삭제</button>' +
+        '<span class="hmeta-note">' + esc(dateLabel) + (week ? ' (' + week + ')' : '') + (timeLabel ? ' ' + timeLabel : '') + ' 저장</span>' +
         '</div>' +
         '<div class="hbody">' +
         '<div class="col blue"><h5>블루</h5>' + teamUl(blue) + '</div>' +
         '<div class="col red"><h5>레드</h5>' + teamUl(red) + '</div>' +
         '</div>' +
-        (sets.length ? '<details class="hsets"' + (mi === 0 ? ' open' : '') + '><summary>세트별 픽 · MVP 투표 (' + sets.length + '세트)</summary>' + setRows + '</details>' : '') +
+        (sets.length ? '<div class="hsets-list">' + setRows + '</div>' : '<p class="hdetail-empty">저장된 세트가 없습니다.</p>') +
+        '</div>';
+
+      return '<article class="hcard' + (open ? ' open' : '') + '" data-id="' + esc(m.id) + '">' +
+        '<div class="hsum">' +
+        '<span class="hwhen"><b>' + esc(dateLabel) + '</b>' +
+        (week ? '<span class="hweek">(' + week + ')</span>' : '') +
+        (timeLabel ? '<span class="htime">' + timeLabel + '</span>' : '') + '</span>' +
+        '<span class="htitle">' + esc(title) + '</span>' +
+        '<span class="grow"></span>' +
+        '<button class="btn tiny ghost" type="button" data-action="copy-match" data-id="' + esc(m.id) + '">📋 복사</button>' +
+        '<button class="btn tiny danger admin-only" type="button" data-action="del-match" data-id="' + esc(m.id) + '">삭제</button>' +
+        '<button class="btn small htoggle" type="button" data-action="match-detail" data-id="' + esc(m.id) + '"' +
+        ' aria-expanded="' + (open ? 'true' : 'false') + '" aria-controls="hdetail-' + esc(m.id) + '">' +
+        (open ? '접기' : '상세보기') + '</button>' +
+        '</div>' +
+        '<div class="hdetail" id="hdetail-' + esc(m.id) + '"' + (open ? '' : ' hidden') + '>' + detail + '</div>' +
         '</article>';
     }).join('');
+    syncVoteTicker();
+  }
+
+  /** 기록 카드의 상세보기 접기/펼치기 — 펼친 카드는 다시 그려도 그대로 둡니다. */
+  function toggleMatchDetail(id) {
+    if (!id) return;
+    const open = !state.openMatches.has(id);
+    if (open) state.openMatches.add(id); else state.openMatches.delete(id);
+    const card = document.querySelector('.hcard[data-id="' + id + '"]');
+    if (card) {
+      card.classList.toggle('open', open);
+      const body = card.querySelector('.hdetail');
+      if (body) body.hidden = !open;
+      const btn = card.querySelector('[data-action="match-detail"]');
+      if (btn) {
+        btn.textContent = open ? '접기' : '상세보기';
+        btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      }
+    }
+    syncVoteTicker();
   }
 
   /* ---------------------------------------------------------
@@ -1847,6 +2023,7 @@
     }
 
     const affPanel = affPanelHtml();
+    const addPanel = playerAddPanelHtml();
     const players = state.players.filter(p => !state.playerAff || affOf(p).indexOf(state.playerAff) >= 0);
     const sort = state.playerSort;
 
@@ -1863,21 +2040,23 @@
     });
 
     if (!state.players.length) {
-      root.innerHTML = affPanel +
+      root.innerHTML = affPanel + addPanel +
         '<div class="empty"><div class="big">👥</div><h3>등록된 선수가 없습니다</h3>' +
         '<p>선수 닉네임과 티어, 포지션을 등록하면 밸런싱과 전적 집계가 시작됩니다.</p>' +
         '<div class="row">' +
         '<button class="btn primary small" data-action="add-player">＋ 선수 추가</button>' +
         (USE_REMOTE ? '' : '<button class="btn ghost small" data-action="demo">예시 데이터 넣기</button>') +
         '</div></div>';
+      if (state.addOpen) mountAddPanel();
       return;
     }
 
     if (!players.length) {
-      root.innerHTML = affPanel +
+      root.innerHTML = affPanel + addPanel +
         '<div class="empty"><div class="big">🔎</div><h3>' + esc(state.playerAff) + ' 소속 선수가 없습니다</h3>' +
         '<p>다른 소속을 고르거나 <b>소속 전체</b>를 선택해 주세요.</p>' +
         '<div class="row"><button class="btn ghost small" data-action="player-aff" data-name="">전체 보기</button></div></div>';
+      if (state.addOpen) mountAddPanel();
       return;
     }
 
@@ -1907,8 +2086,10 @@
         '</div>';
     }).join('');
 
-    root.innerHTML = affPanel + boardHtml() + '<div class="table">' + head + rows + '</div>' +
-      '<p class="hint-text" style="margin-top:15px">누구나 <b>선수를 추가</b>할 수 있습니다. 선수 <b>수정·삭제</b>와 경기 <b>저장·삭제</b>, <b>소속 관리</b>는 🔓 관리자 모드에서만 가능합니다.</p>';
+    root.innerHTML = affPanel + addPanel + boardHtml() + '<div class="table">' + head + rows + '</div>' +
+      '<p class="hint-text" style="margin-top:15px">누구나 <b>선수를 추가</b>할 수 있습니다.' +
+      '<span class="admin-hint"> 선수 <b>수정·삭제</b>와 경기 <b>저장·삭제</b>, <b>소속 관리</b>는 관리자 모드에서만 가능합니다.</span></p>';
+    if (state.addOpen) mountAddPanel();
   }
 
   function posChipsInner(selected, allowEmpty) {
@@ -1959,6 +2140,7 @@
     renderHistory();
     renderMvp();
     renderPlayers();
+    syncVoteTicker();
   }
 
   function renderLoadError() {
@@ -2162,6 +2344,7 @@
       try { history.replaceState(null, '', '#' + name); } catch (e) { location.hash = name; }
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
+    syncVoteTicker();
   }
 
   async function loadData() {
@@ -2469,49 +2652,54 @@
       '</select>';
   }
 
-  function openPlayerForm(player) {
-    const p = player || {};
-    const isEdit = !!player;
-    openModal({
-      title: isEdit ? '선수 수정' : '선수 추가',
-      body:
-        '<div class="field"><label for="fNick">닉네임 *</label><input id="fNick" type="text" value="' + esc(p.nickname || '') + '" placeholder="소환사 닉네임" maxlength="24"></div>' +
-        '<div class="fgrid">' +
-        '<div class="field"><label for="fPeakTier">최고 티어</label><div class="fgrid" style="gap:6px">' + tierSelect('fPeakTier', p.peak_tier || 'SILVER') + divSelect('fPeakDiv', p.peak_div || 4) + '</div></div>' +
-        '<div class="field"><label for="fCurTier">현재 티어</label><div class="fgrid" style="gap:6px">' + tierSelect('fCurTier', p.current_tier || 'SILVER') + divSelect('fCurDiv', p.current_div || 4) + '</div></div>' +
-        '</div>' +
-        '<div class="field"><label>주 포지션</label>' + posChipsHtml('main', p.main_pos || 'MID', false) + '</div>' +
-        '<div class="field"><label>부 포지션</label>' + posChipsHtml('sub', p.sub_pos || '', true) + '</div>' +
-        '<div class="field"><label>소속 <span class="hint-inline">(여러 개 선택 가능)</span></label>' +
-        (state.affiliations.length
-          ? '<div class="aff-chips" id="affChips">' + affChipsInner(Array.isArray(p.affiliations) ? p.affiliations : []) + '</div>'
-          : '<p class="hint-text">등록된 소속이 없습니다. 관리자 모드 → 플레이어 탭에서 소속을 추가할 수 있습니다.</p>') +
-        '</div>' +
-        '<p class="hint-text">마스터 이상은 세부 단계가 없습니다. (선택 값은 무시됩니다)</p>' +
-        (isEdit
-          ? '<p class="hint-text">선수 수정은 관리자만 할 수 있습니다.</p>'
-          : '<p class="hint-text">누구나 선수를 추가할 수 있습니다. 추가한 뒤 수정·삭제는 관리자만 할 수 있습니다.</p>') +
-        '<div class="err" id="fErr"></div>',
-      foot: '<button class="btn ghost small" data-close="1">취소</button>' +
-        '<button class="btn primary small" id="fSave">' + (isEdit ? '수정' : '추가') + '</button>'
-    });
+  /** 선수 추가·수정 폼 본문 — 모달(수정)과 플레이어 탭 인라인 패널(추가)이 같은 마크업을 씁니다. */
+  function playerFormBody(p, isEdit) {
+    return '<div class="field"><label for="fNick">닉네임 *</label><input id="fNick" type="text" value="' + esc(p.nickname || '') + '" placeholder="소환사 닉네임" maxlength="24"></div>' +
+      '<div class="fgrid">' +
+      '<div class="field"><label for="fPeakTier">최고 티어</label><div class="fgrid" style="gap:6px">' + tierSelect('fPeakTier', p.peak_tier || 'SILVER') + divSelect('fPeakDiv', p.peak_div || 4) + '</div></div>' +
+      '<div class="field"><label for="fCurTier">현재 티어</label><div class="fgrid" style="gap:6px">' + tierSelect('fCurTier', p.current_tier || 'SILVER') + divSelect('fCurDiv', p.current_div || 4) + '</div></div>' +
+      '</div>' +
+      '<div class="field"><label>주 포지션</label>' + posChipsHtml('main', p.main_pos || 'MID', false) + '</div>' +
+      '<div class="field"><label>부 포지션</label>' + posChipsHtml('sub', p.sub_pos || '', true) + '</div>' +
+      '<div class="field"><label>소속 <span class="hint-inline">(여러 개 선택 가능)</span></label>' +
+      (state.affiliations.length
+        ? '<div class="aff-chips" id="affChips">' + affChipsInner(Array.isArray(p.affiliations) ? p.affiliations : []) + '</div>'
+        : '<p class="hint-text">등록된 소속이 없습니다. 관리자 모드 → 플레이어 탭에서 소속을 추가할 수 있습니다.</p>') +
+      '</div>' +
+      '<p class="hint-text">마스터 이상은 세부 단계가 없습니다. (선택 값은 무시됩니다)</p>' +
+      (isEdit
+        ? '<p class="hint-text admin-hint-block">선수 수정은 관리자만 할 수 있습니다.</p>'
+        : '<p class="hint-text">누구나 선수를 추가할 수 있습니다. 추가한 뒤 수정·삭제는 관리자만 할 수 있습니다.</p>') +
+      '<div class="err" id="fErr"></div>';
+  }
+
+  function playerFormFoot(isEdit, inline) {
+    return (inline
+      ? '<button class="btn ghost small" type="button" data-action="add-player-cancel">취소</button>'
+      : '<button class="btn ghost small" type="button" data-close="1">취소</button>') +
+      '<button class="btn primary small" type="button" id="fSave">' + (isEdit ? '수정' : '추가') + '</button>';
+  }
+
+  /** 폼 입력·칩·저장 버튼을 묶습니다 (scope 안에서만 찾습니다). */
+  function bindPlayerForm(scope, p, isEdit, onDone) {
+    const q = sel => scope.querySelector(sel);
 
     const syncDiv = () => {
       ['fPeak', 'fCur'].forEach(pre => {
-        const t = $('#' + pre + 'Tier').value;
-        const div = $('#' + pre + 'Div');
+        const t = q('#' + pre + 'Tier').value;
+        const div = q('#' + pre + 'Div');
         div.disabled = !DIVISIONAL.has(t);
         div.style.opacity = div.disabled ? '.4' : '1';
       });
     };
-    ['fPeakTier', 'fCurTier'].forEach(id => $('#' + id).addEventListener('change', syncDiv));
+    ['fPeakTier', 'fCurTier'].forEach(id => q('#' + id).addEventListener('change', syncDiv));
     syncDiv();
 
     /* 포지션 칩 */
     let mainSel = p.main_pos || 'MID';
     let subSel = p.sub_pos || '';
     const bindPosChips = (kind) => {
-      const box = $('.pos-chips[data-kind="' + kind + '"]');
+      const box = q('.pos-chips[data-kind="' + kind + '"]');
       if (!box) return;
       box.addEventListener('click', e => {
         const b = e.target.closest('[data-pos-pick]');
@@ -2526,7 +2714,7 @@
 
     /* 소속 칩 선택 */
     const selAff = new Set(Array.isArray(p.affiliations) ? p.affiliations : []);
-    const chipsBox = $('#affChips');
+    const chipsBox = q('#affChips');
     if (chipsBox) {
       chipsBox.addEventListener('click', e => {
         const b = e.target.closest('[data-aff]');
@@ -2541,15 +2729,15 @@
       });
     }
 
-    $('#fSave').addEventListener('click', async () => {
-      const nickname = $('#fNick').value.trim();
-      const err = $('#fErr');
+    q('#fSave').addEventListener('click', async () => {
+      const nickname = q('#fNick').value.trim();
+      const err = q('#fErr');
       if (!nickname) { err.textContent = '닉네임을 입력하세요.'; return; }
       const dup = state.players.some(x => norm(x.nickname) === norm(nickname) && x.id !== p.id);
       if (dup) { err.textContent = '이미 같은 닉네임의 선수가 있습니다.'; return; }
 
-      const peakTier = $('#fPeakTier').value;
-      const curTier = $('#fCurTier').value;
+      const peakTier = q('#fPeakTier').value;
+      const curTier = q('#fCurTier').value;
       const main = mainSel;
       const sub = subSel;
       if (sub && sub === main) { err.textContent = '부 포지션은 주 포지션과 달라야 합니다.'; return; }
@@ -2557,9 +2745,9 @@
       const row = {
         nickname: nickname,
         peak_tier: peakTier,
-        peak_div: DIVISIONAL.has(peakTier) ? Number($('#fPeakDiv').value) : null,
+        peak_div: DIVISIONAL.has(peakTier) ? Number(q('#fPeakDiv').value) : null,
         current_tier: curTier,
-        current_div: DIVISIONAL.has(curTier) ? Number($('#fCurDiv').value) : null,
+        current_div: DIVISIONAL.has(curTier) ? Number(q('#fCurDiv').value) : null,
         main_pos: main,
         sub_pos: sub || null,
         affiliations: Array.from(selAff)
@@ -2576,13 +2764,61 @@
         } else {
           await api.addPlayer(row);
         }
-        closeModal();
+        onDone();
         await loadData();
         toast(isEdit ? '선수 정보를 수정했습니다.' : '선수를 추가했습니다.', 'ok');
       } catch (e) {
         err.textContent = errMsg(e);
       }
     });
+  }
+
+  function openPlayerForm(player) {
+    const p = player || {};
+    const isEdit = !!player;
+    openModal({
+      title: isEdit ? '선수 수정' : '선수 추가',
+      body: playerFormBody(p, isEdit),
+      foot: playerFormFoot(isEdit, false)
+    });
+    bindPlayerForm($('#modalRoot'), p, isEdit, closeModal);
+  }
+
+  /** 플레이어 탭 인라인 ‘선수 추가’ 패널 (기본은 접혀 있고 ＋ 선수 추가로 엽니다) */
+  function playerAddPanelHtml() {
+    if (!state.addOpen) return '';
+    return '<div class="addpanel" id="addPlayerBox">' +
+      '<div class="addpanel-head"><b>선수 추가</b><span>닉네임·티어·포지션을 정하고 「추가」를 누르면 바로 등록됩니다.</span>' +
+      '<button class="btn ghost tiny" type="button" data-action="add-player-cancel">닫기</button></div>' +
+      '<div class="addpanel-body">' + playerFormBody({}, false) + '</div>' +
+      '<div class="addpanel-foot">' + playerFormFoot(false, true) + '</div>' +
+      '</div>';
+  }
+
+  function mountAddPanel() {
+    const box = $('#addPlayerBox');
+    if (!box) return;
+    bindPlayerForm(box, {}, false, () => { state.addOpen = false; });
+  }
+
+  function openAddPlayer() {
+    if (state.addOpen) {
+      const nick = $('#fNick');
+      if (nick) { nick.focus({ preventScroll: true }); nick.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+      return;
+    }
+    state.addOpen = true;
+    renderPlayers();
+    const box = $('#addPlayerBox');
+    if (box) box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const nick = $('#fNick');
+    if (nick) nick.focus({ preventScroll: true });
+  }
+
+  function closeAddPlayer() {
+    if (!state.addOpen) return;
+    state.addOpen = false;
+    renderPlayers();
   }
 
   /* ------- 복사 · 고정 핀 ------- */
@@ -2736,10 +2972,11 @@
         }
         break;
       case 'save-match': saveMatch(); break;
-      case 'reset-draft': resetDraft(); break;
-      case 'add-player': openPlayerForm(null); break;
+      case 'reset-draft': if (state.admin) resetDraft(); break;
+      case 'add-player': openAddPlayer(); break;
+      case 'add-player-cancel': closeAddPlayer(); break;
       case 'vote-mvp': castVote(el.dataset.set, el.dataset.nick); break;
-      case 'mvp-match': state.mvpMatchId = el.dataset.id; renderMvp(); break;
+      case 'match-detail': toggleMatchDetail(el.dataset.id); break;
       case 'edit-player': {
         const p = state.players.find(x => x.id === el.dataset.id);
         if (p) openPlayerForm(p);
@@ -2841,7 +3078,19 @@
     });
 
     const addP = $('#addPlayer');
-    if (addP) addP.addEventListener('click', () => openPlayerForm(null));
+    if (addP) addP.addEventListener('click', () => openAddPlayer());
+
+    /* ⚙️ 세부 설정 (티어 비중 · 팀/포지션 고정) — 기본은 접힌 상태 */
+    const advBtn = $('#advToggle');
+    if (advBtn) advBtn.addEventListener('click', () => {
+      const box = $('#advPanel');
+      if (!box) return;
+      const open = box.hidden;
+      box.hidden = !open;
+      advBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      advBtn.classList.toggle('on', open);
+      advBtn.textContent = open ? '⚙️ 세부 설정 닫기' : '⚙️ 세부 설정';
+    });
 
     window.addEventListener('hashchange', () => setView(location.hash.replace('#', '')));
   }
@@ -2850,7 +3099,7 @@
      15. 시작
      --------------------------------------------------------- */
   function init() {
-    applyTheme(currentTheme(), false);
+    applyTheme(savedTheme(), false);
     if (!window.CHAMPIONS) console.warn('챔피언 목록을 불러오지 못했습니다.');
     if (window.supabase && window.supabase.version) console.info('supabase-js', window.supabase.version);
     restoreDraft();
