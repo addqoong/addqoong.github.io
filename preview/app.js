@@ -472,7 +472,7 @@
     async addPlayer(p) {
       const list = lsGet('players', []);
       const nick = String((p && p.nickname) || '').trim();
-      if (!nick) throw new Error('닉네임을 입력하세요.');
+      if (!nick) throw new Error('이름(표시용)을 입력하세요.');
       if (list.some(x => norm(x.nickname) === norm(nick))) {
         throw new Error('이미 같은 닉네임의 선수가 있습니다.');
       }
@@ -2143,7 +2143,7 @@
     if (!state.players.length) {
       root.innerHTML = affPanel + addPanel +
         '<div class="empty"><div class="big">👥</div><h3>등록된 선수가 없습니다</h3>' +
-        '<p>선수 닉네임과 티어, 포지션을 등록하면 밸런싱과 전적 집계가 시작됩니다.</p>' +
+        '<p>선수 이름과 티어, 포지션을 등록하면 밸런싱과 전적 집계가 시작됩니다.</p>' +
         '<div class="row">' +
         '<button class="btn primary small" data-action="add-player">＋ 선수 추가</button>' +
         (USE_REMOTE ? '' : '<button class="btn ghost small" data-action="demo">예시 데이터 넣기</button>') +
@@ -2812,7 +2812,7 @@
       '<div class="field"><label>주 포지션</label>' + posChipsHtml('main', p.main_pos || 'MID', false) + '</div>' +
       '<div class="field"><label>부 포지션 <span class="hint-inline">(최대 4개 · 여러 개 선택)</span></label>' +
       '<div class="pos-chips multi" data-kind="sub">' + posChipsMultiInner(subsOf(p), p.main_pos || 'MID') + '</div>' +
-      '<p class="hint-text" style="margin-top:6px">2~4개까지 고를 수 있습니다. 주 포지션은 부 포지션에서 자동으로 빠집니다.</p></div>' +
+      '<p class="hint-text" style="margin-top:6px">1~4개까지 고를 수 있습니다. 주 포지션은 부 포지션에서 자동으로 빠집니다.</p></div>' +
       '<div class="field"><label>소속 <span class="hint-inline">(여러 개 선택 가능)</span></label>' +
       (state.affiliations.length
         ? '<div class="aff-chips" id="affChips">' + affChipsInner(Array.isArray(p.affiliations) ? p.affiliations : []) + '</div>'
@@ -2939,9 +2939,9 @@
         }
         onDone();
         await loadData();
-        // 서버 패치 전이면 riot_id 칼럼이 없어 조용히 버려집니다 → 알려 줍니다.
+        // 서버 패치 전이면 riot_id / sub_positions 칼럼이 없어 조용히 버려집니다 → 알려 줍니다.
         if (riot && saved && typeof saved === 'object' && !('riot_id' in saved)) {
-          toast('롤 닉네임은 Supabase에서 patch-riot-id.sql 을 실행한 뒤에 저장됩니다.', 'err');
+          toast('롤 닉네임·부 포지션 여러 개는 Supabase에서 patch-riot-id.sql 을 실행한 뒤에 저장됩니다.', 'err');
         }
         toast(isEdit ? '선수 정보를 수정했습니다.' : '선수를 추가했습니다.', 'ok');
       } catch (e) {
@@ -2965,7 +2965,7 @@
   function playerAddPanelHtml() {
     if (!state.addOpen) return '';
     return '<div class="addpanel" id="addPlayerBox">' +
-      '<div class="addpanel-head"><b>선수 추가</b><span>닉네임·티어·포지션을 정하고 「추가」를 누르면 바로 등록됩니다.</span>' +
+      '<div class="addpanel-head"><b>선수 추가</b><span>이름·롤 닉네임·티어·포지션을 정하고 「추가」를 누르면 바로 등록됩니다.</span>' +
       '<button class="btn ghost tiny" type="button" data-action="add-player-cancel">닫기</button></div>' +
       '<div class="addpanel-body">' + playerFormBody({}, false) + '</div>' +
       '<div class="addpanel-foot">' + playerFormFoot(false, true) + '</div>' +
