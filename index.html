@@ -4,14 +4,21 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#070912">
+<script>
+  /* 첫 페인트 전에 저장된 테마를 적용합니다. (기본: 다크) */
+  try {
+    var __t = localStorage.getItem('lolcustom.v1.theme');
+    document.documentElement.setAttribute('data-theme', __t === 'light' ? 'light' : 'dark');
+  } catch (e) { document.documentElement.setAttribute('data-theme', 'dark'); }
+</script>
 <title>LOL CUSTOM — 롤 내전 밸런서 · 피어리스</title>
 <meta name="description" content="롤 내전 팀 밸런싱과 피어리스 챔피언 기록을 한 화면에서. 10인 로스터 자동 팀 분배, 세트별 챔피언 잠금, 전적과 승률까지.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Cpath d='M20 2 L36 11 V29 L20 38 L4 29 V11 Z' fill='%233d7bff'/%3E%3Cpath d='M17 11 L26 20 L17 29 Z' fill='%230b1020'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css?v=20261211e">
+<link rel="stylesheet" href="style.css?v=20261211f">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="config.js?v=20261211e"></script>
-<script src="champions.js?v=20261211e"></script>
-<script src="app.js?v=20261211e" defer></script>
+<script src="config.js?v=20261211f"></script>
+<script src="champions.js?v=20261211f"></script>
+<script src="app.js?v=20261211f" defer></script>
 </head>
 <body>
 
@@ -44,6 +51,7 @@
     </nav>
 
     <div class="topbar-right">
+      <button class="theme-btn" id="themeBtn" type="button" aria-label="라이트 모드로 전환" title="라이트 모드로 전환">☀️</button>
       <span class="conn-badge" id="connBadge" title="">로컬</span>
       <button class="admin-btn" id="adminBtn" type="button">🔒 구경 모드</button>
     </div>
@@ -70,12 +78,13 @@
         <div class="panel-actions">
           <button class="btn ghost small" id="clearPick" type="button">선택 초기화</button>
           <button class="btn ghost small" id="fillPick" type="button">10명 채우기</button>
+          <button class="btn ghost small" id="waitToggle" type="button" aria-expanded="false" hidden>다음 판 우선</button>
         </div>
       </div>
       <div class="aff-filter" id="poolAff"></div>
       <div class="pool" id="pool"></div>
       <div class="pin-panel" id="pinPanel"></div>
-      <div class="wait-panel" id="waitPanel"></div>
+      <div class="wait-panel" id="waitPanel" hidden></div>
 
       <div class="balance-bar">
         <div class="weight">

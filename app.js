@@ -130,22 +130,44 @@
     return '<span class="mini-champ">' + champImg(ko) + esc(ko) + '</span>';
   }
 
-  /* --- 포지션 아이콘 (인라인 SVG) --- */
-  const POS_SVG = {
-    TOP: '<path d="M12 21V7"/><path d="M7 11l5-5 5 5"/><path d="M8.5 16.5h7"/>',
-    JUNGLE: '<path d="M12 21v-5"/><path d="M12 16c-4.2 0-6.5-2.4-6.5-5.6A4.2 4.2 0 0 1 12 7a4.2 4.2 0 0 1 6.5 3.4c0 3.2-2.3 5.6-6.5 5.6z"/>',
-    MID: '<path d="M12 2.5 14.4 9.6 21.5 12l-7.1 2.4L12 21.5 9.6 14.4 2.5 12l7.1-2.4z"/>',
-    ADC: '<path d="M4 20 20 4"/><path d="M14 4h6v6"/><path d="M4 14v6h6"/>',
-    SUPPORT: '<path d="M12 3.2 19 6v6.1c0 4.1-2.9 7.1-7 8.7-4.1-1.6-7-4.6-7-8.7V6l7-2.8z"/><path d="M9.4 12.2 11.4 14.2 15 10.4"/>'
+  /* --- 포지션 아이콘 (롤 공식 포지션 아이콘 · assets/pos-*.png) --- */
+  const POS_ICON_FILE = {
+    TOP: 'top', JUNGLE: 'jungle', MID: 'mid', ADC: 'adc', SUPPORT: 'support'
   };
   function posIcon(pos, cls) {
-    const d = POS_SVG[pos];
-    if (!d) return '';
-    return '<svg class="pos-ico ' + (cls || '') + '" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"' +
-      ' fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + d + '</svg>';
+    const f = POS_ICON_FILE[pos];
+    if (!f) return '';
+    return '<img class="pos-ico ' + (cls || '') + '" src="assets/pos-' + f + '.png" alt=""' +
+      ' width="16" height="16" loading="lazy" decoding="async" aria-hidden="true">';
   }
   function posLabel(pos) {
     return posIcon(pos) + '<span>' + esc(POS_KO[pos] || pos || '') + '</span>';
+  }
+
+  /* --- 라이트 / 다크 테마 --- */
+  const THEME_COLOR = { dark: '#070912', light: '#f6f2ea' };
+  function currentTheme() {
+    return document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+  }
+  function applyTheme(theme, persist) {
+    const t = theme === 'light' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', t);
+    const btn = $('#themeBtn');
+    if (btn) {
+      btn.textContent = t === 'light' ? '🌙' : '☀️';
+      const label = t === 'light' ? '다크 모드로 전환' : '라이트 모드로 전환';
+      btn.setAttribute('aria-label', label);
+      btn.title = label;
+      btn.setAttribute('aria-pressed', t === 'light' ? 'true' : 'false');
+    }
+    const meta = $('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', THEME_COLOR[t]);
+    if (persist) lsSet('theme', t);
+  }
+  function toggleTheme() {
+    const next = currentTheme() === 'light' ? 'dark' : 'light';
+    applyTheme(next, true);
+    toast(next === 'light' ? '라이트 모드(크림)로 바꿨습니다.' : '다크 모드로 바꿨습니다.');
   }
 
   /* --- 클립보드 복사 --- */
@@ -328,6 +350,32 @@
       lsSet('matches', list);
       return row.id;
     },
+    /** 진행 중 저장 — matchId 가 있으면 그 경기를 업데이트합니다. (세트 id 유지 = 투표 유지) */
+    async saveMatchProgress(_pass, matchId, payload) {
+      const list = lsGet('matches', []);
+      const idx = matchId ? list.findIndex(m => m.id === matchId) : -1;
+      if (idx < 0) return localApi.saveMatch(_pass, payload);
+      const prev = list[idx];
+      const byNo = {};
+      (prev.sets || []).forEach(s => { byNo[s.set_no] = s; });
+      const sets = (prev.sets || []).slice();
+      (payload.sets || []).forEach(s => {
+        const old = byNo[s.set_no];
+        const row = Object.assign({}, s, { id: old && old.id ? old.id : uid() });
+        const at = sets.findIndex(x => x.set_no === s.set_no);
+        if (at >= 0) sets[at] = row; else sets.push(row);
+      });
+      sets.sort((a, b) => a.set_no - b.set_no);
+      const row = Object.assign({}, prev, payload, {
+        id: prev.id, created_at: prev.created_at,
+        blue_score: sets.filter(s => s.winner === 'blue').length,
+        red_score: sets.filter(s => s.winner === 'red').length,
+        sets: sets
+      });
+      list[idx] = row;
+      lsSet('matches', list);
+      return row.id;
+    },
     async deleteMatch(_pass, id) {
       lsSet('matches', lsGet('matches', []).filter(x => x.id !== id));
     },
@@ -443,6 +491,14 @@
       if (res.error) throw res.error;
       return res.data;
     },
+    /** 진행 중 저장 — 같은 경기는 그대로 업데이트하고 세트 id(=MVP 투표)를 지킵니다. */
+    async saveMatchProgress(pass, matchId, payload) {
+      const res = await sb.rpc('save_match_progress', {
+        p_passcode: pass, p_match_id: matchId || null, p_payload: payload
+      });
+      if (res.error) throw res.error;
+      return res.data;
+    },
     async deleteMatch(pass, id) {
       const res = await sb.rpc('delete_match', { p_passcode: pass, p_id: id });
       if (res.error) throw res.error;
@@ -511,6 +567,7 @@
     pins: {},
     resultsError: '',
     nextUp: new Set(),
+    waitOpen: false,
     myVotes: (function () {
       const v = lsGet('myVotes', {});
       return (v && typeof v === 'object' && !Array.isArray(v)) ? v : {};
@@ -902,10 +959,10 @@
     }
   }
 
-  /** 투표 직후 — 히스토리의 details 열림 상태를 유지하며 투표칸만 새로 그림 */
+  /** 투표 직후 — 히스토리·세트 진행의 투표칸만 새로 그림 */
   function refreshVotes() {
     state.mvpCounts = computeMvpCounts();
-    $$('#historyRoot .mvp-box[data-set]').forEach(box => {
+    $$('.mvp-box[data-set]').forEach(box => {
       const found = findMatchBySet(box.dataset.set);
       if (!found) return;
       const tmp = document.createElement('div');
@@ -1354,25 +1411,44 @@
       '</div></div>';
   }
 
-  /* ---------- 대기 / 관전 ---------- */
+  /* ---------- 다음 판 우선 (접힌 보조 기능) ----------
+     대기/관전 박스를 늘 띄우지 않습니다. 필요할 때만 「다음 판 우선」 버튼으로 열어
+     남은 인원 중 누구를 다음 판에 먼저 넣을지 표시합니다. */
   function renderWaitlist() {
     const box = $('#waitPanel');
+    const btn = $('#waitToggle');
     if (!box) return;
+
     const rest = poolPlayers().filter(p => !state.selected.has(p.id));
-    if (!state.selected.size || !rest.length) { box.innerHTML = ''; return; }
-    box.innerHTML = '<div class="wait-head">대기 / 관전 <span>' + rest.length + '명</span>' +
-      '<em>다음 판 우선으로 표시해 두면 「10명 채우기」가 먼저 넣습니다.</em></div>' +
-      '<div class="wait-list">' + rest.map(p => {
-        const st = statFor(p);
-        const marked = state.nextUp.has(p.id);
-        return '<div class="wait-row' + (marked ? ' marked' : '') + '">' +
-          '<span class="wait-name">' + posIcon(p.main_pos) + esc(p.nickname) + '</span>' +
-          '<span class="wait-meta">' + esc(tierShort(p.current_tier, p.current_div)) + ' · ' +
-          (st.games ? st.w + '승 ' + st.l + '패' : '전적 없음') + '</span>' +
-          '<button type="button" class="btn tiny ' + (marked ? 'primary' : 'ghost') + '" data-action="next-up" data-id="' + esc(p.id) + '">' +
-          (marked ? '✓ 다음 판 우선' : '＋ 다음 판 우선') + '</button>' +
-          '</div>';
-      }).join('') + '</div>';
+    const marked = state.nextUp.size;
+
+    if (btn) {
+      const show = rest.length > 0;
+      btn.hidden = !show;
+      if (!show) state.waitOpen = false;
+      btn.classList.toggle('on', !!state.waitOpen && show);
+      btn.setAttribute('aria-expanded', state.waitOpen && show ? 'true' : 'false');
+      btn.innerHTML = '⭐ 다음 판 우선' + (marked ? ' <span class="wait-badge">' + marked + '</span>' : '');
+    }
+
+    if (!state.waitOpen || !rest.length) {
+      box.hidden = true;
+      box.innerHTML = '';
+      return;
+    }
+
+    box.hidden = false;
+    box.innerHTML =
+      '<div class="wait-head">⭐ 다음 판 우선 <span>' + marked + '명</span>' +
+      '<em>표시한 사람부터 「10명 채우기」가 넣습니다. (선택은 위에서 그대로 하면 됩니다)</em></div>' +
+      '<div class="wait-chips">' +
+      rest.map(p => {
+        const on = state.nextUp.has(p.id);
+        return '<button type="button" class="wait-chip' + (on ? ' on' : '') + '"' +
+          ' data-action="next-up" data-id="' + esc(p.id) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' +
+          (on ? '✓ ' : '') + posIcon(p.main_pos) + esc(p.nickname) + '</button>';
+      }).join('') +
+      '</div>';
   }
 
   function renderBalance() {
@@ -1614,6 +1690,32 @@
         mk('blue', '블루') + mk('red', '레드') + '</div>';
     })();
 
+    const liveMvp = (() => {
+      const saved = savedSetFor(set);
+      if (saved) {
+        return '<div class="live-mvp">' +
+          '<div class="live-bar">' +
+          '<span class="live-dot" aria-hidden="true"></span>' +
+          '<b>Set ' + esc(set.set_no) + ' 저장됨</b>' +
+          '<span>이 세트 MVP 투표가 열려 있습니다. 관전자는 「MVP 투표」 탭에서도 투표할 수 있습니다.</span>' +
+          '<span class="grow"></span>' +
+          '<button class="btn ghost tiny" data-action="go-mvp">MVP 투표 탭</button>' +
+          (state.admin ? '<button class="btn ghost tiny" data-action="save-progress">세트 내용 다시 저장</button>' : '') +
+          '</div>' +
+          voteWidgetHtml(saved.match, saved.set, false) +
+          '</div>';
+      }
+      if (!state.admin || !set.winner) return '';
+      return '<div class="live-mvp">' +
+        '<div class="live-bar">' +
+        '<span class="live-dot" aria-hidden="true"></span>' +
+        '<b>Set ' + esc(set.set_no) + ' · ' + (set.winner === 'blue' ? '블루 승' : '레드 승') + '</b>' +
+        '<span>지금 저장하면 이 세트 MVP 투표가 바로 열립니다.</span>' +
+        '<span class="grow"></span>' +
+        '<button class="btn primary small" data-action="save-progress">이 세트 저장 · MVP 투표 열기</button>' +
+        '</div></div>';
+    })();
+
     root.innerHTML =
       '<div class="draft-head">' +
       '<div class="matchup">' +
@@ -1630,6 +1732,7 @@
       '<p class="mode-note">' + modeNote + '</p>' +
       '<div class="set-tabs">' + setTabs + '</div>' +
       board +
+      liveMvp +
       lockHtml +
       '<div class="draft-foot">' +
       '<div class="left">' +
@@ -1638,7 +1741,11 @@
       (d.sets.length > 1 ? '<button class="btn ghost small" data-action="remove-set">이 세트 삭제</button>' : '') +
       '</div>' +
       '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end">' +
-      '<span class="draft-note">' + (state.admin ? '세트 승리까지 정하면 저장할 수 있습니다.' : '저장·수정은 <b>관리자 모드</b>에서 가능합니다.') + '</span>' +
+      '<span class="draft-note">' + (!state.admin
+        ? '저장·수정은 <b>관리자 모드</b>에서 가능합니다.'
+        : (d.matchId
+          ? '이미 서버에 저장된 경기입니다. 「경기 저장」은 같은 경기를 업데이트합니다.'
+          : '세트 승리까지 정하면 저장할 수 있습니다.')) + '</span>' +
       '<button class="btn primary admin-only" data-action="save-match">경기 저장</button>' +
       '</div>' +
       '</div>';
@@ -2224,25 +2331,10 @@
     toast(mode === 'hard' ? '하드 피어리스 — 양 팀 누적 잠금' : '피어리스 — 팀별 잠금', 'ok');
   }
 
-  async function saveMatch() {
-    if (!state.admin) { toast('관리자 모드에서 저장할 수 있습니다.', 'err'); return; }
-    const d = state.draft;
-    if (!d) return;
-
+  /** 초안 → 저장 payload (승리가 기록된 세트만) */
+  function draftPayload(d) {
     const sets = d.sets.filter(s => s.winner === 'blue' || s.winner === 'red');
-    if (!sets.length) { toast('세트 승리 팀을 먼저 선택하세요.', 'err'); return; }
-
-    const incomplete = sets.filter(s => POS_KEYS.some(p => !(s.blue_picks[p] && s.red_picks[p])));
-    if (incomplete.length) {
-      const ok = await confirmDialog({
-        title: '챔피언이 비어 있습니다',
-        message: '승리가 기록된 세트 ' + incomplete.map(s => s.set_no).join(', ') + '에 비어 있는 챔피언 칸이 있습니다. 이대로 저장할까요?',
-        okText: '저장'
-      });
-      if (!ok) return;
-    }
-
-    const payload = {
+    return {
       played_on: d.played_on || todayISO(),
       note: d.note || null,
       fear_mode: d.mode,
@@ -2257,9 +2349,83 @@
         red_picks: s.red_picks
       }))
     };
+  }
+
+  /** 서버에 진행 상황 저장. 세트별 저장 함수(save_match_progress)가 아직 없으면
+      첫 저장만 예전 save_match 로 대신하고, 이후에는 SQL 패치를 안내합니다. */
+  async function persistProgress(matchId, payload) {
+    try {
+      return await api.saveMatchProgress(state.passcode, matchId || null, payload);
+    } catch (e) {
+      const raw = (e && (e.message || e.details || e.hint)) || '';
+      const missing = (e && e.code === 'PGRST202') || /save_match_progress|could not find the function/i.test(raw);
+      if (!missing) throw e;
+      if (!matchId) {
+        const id = await api.saveMatch(state.passcode, payload);
+        toast('세트별 저장 함수가 아직 서버에 없습니다. SQL 패치를 실행하면 다음 세트부터 바로 열립니다.', 'err');
+        return id;
+      }
+      const err = new Error('세트별 저장 함수(save_match_progress)가 서버에 없습니다. Supabase SQL Editor에서 patch SQL을 실행해 주세요.');
+      err.code = 'NEED_PATCH';
+      throw err;
+    }
+  }
+
+  /** 지금 세트가 서버에 저장돼 있으면 그 경기/세트를 찾아줍니다 (실시간 MVP 투표용) */
+  function savedSetFor(set) {
+    const d = state.draft;
+    if (!d || !d.matchId || !set) return null;
+    const match = state.matches.filter(m => m.id === d.matchId)[0];
+    if (!match) return null;
+    const s = (match.sets || []).filter(x => x.set_no === set.set_no)[0];
+    return (s && s.id) ? { match: match, set: s } : null;
+  }
+
+  async function saveSetProgress() {
+    if (!state.admin) { toast('관리자 모드에서 저장할 수 있습니다.', 'err'); return; }
+    const d = state.draft;
+    if (!d) return;
+    const set = d.sets[Math.min(Math.max(0, state.activeSet), d.sets.length - 1)];
+    if (!set || (set.winner !== 'blue' && set.winner !== 'red')) {
+      toast('먼저 이 세트의 승리 팀을 선택하세요.', 'err');
+      return;
+    }
+    const payload = draftPayload(d);
+    if (!payload.sets.length) { toast('저장할 세트가 없습니다.', 'err'); return; }
+    try {
+      const id = await persistProgress(d.matchId || null, payload);
+      d.matchId = id;
+      saveDraft();
+      await loadData();
+      toast('Set ' + set.set_no + ' 저장 완료 — MVP 투표가 열렸습니다.', 'ok');
+    } catch (e) {
+      console.error(e);
+      toast(e.code === 'NEED_PATCH'
+        ? '세트별 저장 함수가 아직 서버에 없습니다. Supabase SQL Editor에서 patch SQL을 실행해 주세요.'
+        : '저장 실패: ' + errMsg(e), 'err');
+    }
+  }
+
+  async function saveMatch() {
+    if (!state.admin) { toast('관리자 모드에서 저장할 수 있습니다.', 'err'); return; }
+    const d = state.draft;
+    if (!d) return;
+
+    const payload = draftPayload(d);
+    if (!payload.sets.length) { toast('세트 승리 팀을 먼저 선택하세요.', 'err'); return; }
+
+    const incomplete = payload.sets.filter(s => POS_KEYS.some(p => !(s.blue_picks[p] && s.red_picks[p])));
+    if (incomplete.length) {
+      const ok = await confirmDialog({
+        title: '챔피언이 비어 있습니다',
+        message: '승리가 기록된 세트 ' + incomplete.map(s => s.set_no).join(', ') + '에 비어 있는 챔피언 칸이 있습니다. 이대로 저장할까요?',
+        okText: '저장'
+      });
+      if (!ok) return;
+    }
 
     try {
-      await api.saveMatch(state.passcode, payload);
+      await persistProgress(d.matchId || null, payload);
       state.draft = null;
       lsSet('draft', null);
       await loadData();
@@ -2267,7 +2433,9 @@
       toast('경기 기록을 저장했습니다.', 'ok');
     } catch (e) {
       console.error(e);
-      toast('저장 실패: ' + (e.message || e), 'err');
+      toast(e.code === 'NEED_PATCH'
+        ? '세트별 저장 함수가 아직 서버에 없습니다. Supabase SQL Editor에서 patch SQL을 실행해 주세요.'
+        : '저장 실패: ' + errMsg(e), 'err');
     }
   }
 
@@ -2588,6 +2756,8 @@
         renderWaitlist();
         break;
       }
+      case 'save-progress': saveSetProgress(); break;
+      case 'go-mvp': setView('mvp'); break;
       case 'copy-draft': copyDraft(); break;
       case 'copy-match': copyMatch(el.dataset.id); break;
       case 'swap-sides': swapSides(); break;
@@ -2614,6 +2784,13 @@
     });
 
     const fill = $('#fillPick');
+    const waitBtn = $('#waitToggle');
+    if (waitBtn) waitBtn.addEventListener('click', () => {
+      state.waitOpen = !state.waitOpen;
+      renderWaitlist();
+    });
+    const themeBtn = $('#themeBtn');
+    if (themeBtn) themeBtn.addEventListener('click', toggleTheme);
     if (fill) fill.addEventListener('click', () => {
       const list = poolPlayers().sort((a, b) => playerScore(b, state.weight) - playerScore(a, state.weight));
       if (list.length < 10) {
@@ -2673,6 +2850,7 @@
      15. 시작
      --------------------------------------------------------- */
   function init() {
+    applyTheme(currentTheme(), false);
     if (!window.CHAMPIONS) console.warn('챔피언 목록을 불러오지 못했습니다.');
     if (window.supabase && window.supabase.version) console.info('supabase-js', window.supabase.version);
     restoreDraft();
