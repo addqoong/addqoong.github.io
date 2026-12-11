@@ -92,6 +92,22 @@
     const d = DIVISIONAL.has(tier) ? clampInt(div, 1, 4) : null;
     return d ? t.ko + ' ' + d : t.ko;
   }
+  const TIER_SHORT = {
+    IRON: '아이언', BRONZE: '브론즈', SILVER: '실버', GOLD: '골드', PLATINUM: '플래',
+    EMERALD: '에메', DIAMOND: '다이아', MASTER: '마스터', GRANDMASTER: '그마', CHALLENGER: '챌린저'
+  };
+  /** 밸런싱 카드용 짧은 표기 — 금1 · 에메2 · 마스터 */
+  function tierShort(tier, div) {
+    const t = TIER_MAP[tier];
+    if (!t) return '-';
+    const d = DIVISIONAL.has(tier) ? clampInt(div, 1, 4) : null;
+    return (TIER_SHORT[tier] || t.ko) + (d ? d : '');
+  }
+  function tierPairHtml(p) {
+    return '<span class="tierpair"><i>최고</i><b class="' + tierClass(p.peak_tier) + '">' + esc(tierShort(p.peak_tier, p.peak_div)) + '</b></span>' +
+      '<span class="tsep">·</span>' +
+      '<span class="tierpair"><i>현재</i><b class="' + tierClass(p.current_tier) + '">' + esc(tierShort(p.current_tier, p.current_div)) + '</b></span>';
+  }
   function tierClass(tier) { return TIER_MAP[tier] ? 't-' + TIER_MAP[tier].cls : ''; }
   function playerScore(p, w) {
     const cur = tierPoints(p.current_tier, p.current_div);
@@ -106,7 +122,9 @@
   function champImg(ko, cls) {
     const c = CHAMP_BY_KO.get(ko);
     if (!c) return '';
-    return '<img src="' + DD + encodeURIComponent(c.en) + '.png" alt="" loading="lazy" class="' + (cls || '') + '" onerror="this.style.visibility=\'hidden\'">';
+    return '<img src="' + DD + encodeURIComponent(c.en) + '.png" alt="" width="24" height="24"' +
+      ' loading="lazy" decoding="async" class="champ-ico ' + (cls || '') + '"' +
+      ' onerror="this.style.visibility=\'hidden\'">';
   }
   function champChip(ko) {
     return '<span class="mini-champ">' + champImg(ko) + esc(ko) + '</span>';
@@ -134,9 +152,48 @@
     try { localStorage.setItem(LS + k, JSON.stringify(v)); } catch (e) { /* 저장 불가 */ }
   }
 
+  /* --- MVP 투표 · 공개 선수 추가 공통 --- */
+  function voterToken() {
+    let t = lsGet('voterToken', '');
+    if (typeof t !== 'string' || t.length < 8) {
+      t = (window.crypto && typeof window.crypto.randomUUID === 'function')
+        ? window.crypto.randomUUID()
+        : 'vt-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
+      lsSet('voterToken', t);
+    }
+    return t;
+  }
+
+  function myVoteOf(setId) {
+    return (state.myVotes && state.myVotes[setId]) || '';
+  }
+
+  function rememberMyVote(setId, nickname) {
+    if (!state.myVotes || typeof state.myVotes !== 'object') state.myVotes = {};
+    if (nickname) state.myVotes[setId] = nickname;
+    else delete state.myVotes[setId];
+    lsSet('myVotes', state.myVotes);
+  }
+
+  function errMsg(e) {
+    if (!e) return '알 수 없는 오류입니다.';
+    const raw = e.message || e.details || e.hint || String(e);
+    if (e.code === 'PGRST202' || e.code === '42P01' || e.code === '42883' ||
+        /could not find the (function|table)|does not exist|schema cache/i.test(raw)) {
+      return '서버에 아직 새 기능이 없습니다. Supabase SQL Editor에서 schema.sql 패치를 실행한 뒤 다시 시도해 주세요.';
+    }
+    return raw;
+  }
+
   const localApi = {
     async listPlayers() { return lsGet('players', []); },
-    async listMatches() { return lsGet('matches', []); },
+    async listMatches() {
+      return lsGet('matches', []).map(m => Object.assign({}, m, {
+        sets: (m.sets || []).map((s, i) => Object.assign({}, s, {
+          id: s.id || ('local-' + m.id + '-s' + (s.set_no || i + 1))
+        }))
+      }));
+    },
     async verifyAdmin() { return true; },
     async adminConfigured() { return false; },
     async upsertPlayer(_pass, p) {
@@ -157,7 +214,10 @@
       const blue = payload.sets.filter(s => s.winner === 'blue').length;
       const red = payload.sets.filter(s => s.winner === 'red').length;
       const row = Object.assign({}, payload, {
-        id: uid(), blue_score: blue, red_score: red, created_at: new Date().toISOString()
+        id: uid(),
+        blue_score: blue, red_score: red,
+        created_at: new Date().toISOString(),
+        sets: (payload.sets || []).map(s => Object.assign({}, s, { id: uid() }))
       });
       list.unshift(row);
       lsSet('matches', list);
@@ -165,6 +225,37 @@
     },
     async deleteMatch(_pass, id) {
       lsSet('matches', lsGet('matches', []).filter(x => x.id !== id));
+    },
+    /* 누구나 선수 추가 — 수정·삭제는 관리자용 함수만 씁니다. */
+    async addPlayer(p) {
+      const list = lsGet('players', []);
+      const nick = String((p && p.nickname) || '').trim();
+      if (!nick) throw new Error('닉네임을 입력하세요.');
+      if (list.some(x => norm(x.nickname) === norm(nick))) {
+        throw new Error('이미 같은 닉네임의 선수가 있습니다.');
+      }
+      const row = Object.assign({}, p, { nickname: nick, id: uid(), created_at: new Date().toISOString() });
+      list.push(row);
+      lsSet('players', list);
+      return row;
+    },
+    async listVotes() {
+      return lsGet('mvp_votes', []).map(r => ({
+        set_id: r.set_id,
+        candidate_nickname: r.candidate_nickname,
+        votes: 1
+      }));
+    },
+    async voteMvp(setId, nickname, token) {
+      const rows = lsGet('mvp_votes', []);
+      const i = rows.findIndex(r => r.set_id === setId && r.voter_token === token);
+      const row = {
+        set_id: setId, candidate_nickname: nickname,
+        voter_token: token, created_at: new Date().toISOString()
+      };
+      if (i >= 0) rows[i] = row; else rows.push(row);
+      lsSet('mvp_votes', rows);
+      return nickname;
     }
   };
 
@@ -190,6 +281,7 @@
         red_score: m.red_score,
         created_at: m.created_at,
         sets: (m.match_sets || []).slice().sort((a, b) => a.set_no - b.set_no).map(s => ({
+          id: s.id,
           set_no: s.set_no,
           fear_mode: s.fear_mode,
           blue_picks: s.blue_picks || {},
@@ -225,6 +317,24 @@
     async deleteMatch(pass, id) {
       const res = await sb.rpc('delete_match', { p_passcode: pass, p_id: id });
       if (res.error) throw res.error;
+    },
+    /* 누구나 선수 추가 — 서버 함수(add_player_public)가 insert 만 수행합니다. */
+    async addPlayer(p) {
+      const res = await sb.rpc('add_player_public', { p_player: p });
+      if (res.error) throw res.error;
+      return res.data;
+    },
+    async listVotes() {
+      const res = await sb.rpc('list_mvp_tally');
+      if (res.error) throw res.error;
+      return res.data || [];
+    },
+    async voteMvp(setId, nickname, token) {
+      const res = await sb.rpc('vote_set_mvp', {
+        p_set_id: setId, p_nickname: nickname, p_voter_token: token
+      });
+      if (res.error) throw res.error;
+      return res.data;
     }
   };
 
@@ -247,7 +357,15 @@
     loading: true,
     loadError: '',
     playerSort: 'score',
-    stats: new Map()
+    stats: new Map(),
+    votes: new Map(),
+    voteError: '',
+    mvpCounts: new Map(),
+    mvpMatchId: null,
+    myVotes: (function () {
+      const v = lsGet('myVotes', {});
+      return (v && typeof v === 'object' && !Array.isArray(v)) ? v : {};
+    })()
   };
 
   function saveDraft() { lsSet('draft', state.draft); }
@@ -365,6 +483,274 @@
   }
 
   /* ---------------------------------------------------------
+     6-1. MVP 투표 (세트별 집계 + 화면)
+     --------------------------------------------------------- */
+  function tallyFor(setId) { return state.votes.get(setId) || null; }
+
+  function voteCount(setId, nickname) {
+    const t = tallyFor(setId);
+    return t ? (t.get(norm(nickname)) || 0) : 0;
+  }
+
+  function setVoteTotal(setId) {
+    const t = tallyFor(setId);
+    if (!t) return 0;
+    let n = 0;
+    t.forEach(v => { n += v; });
+    return n;
+  }
+
+  /** 득표 1위(동률 포함) — 표가 없으면 빈 배열 */
+  function setLeaders(setId) {
+    const t = tallyFor(setId);
+    const out = { keys: [], votes: 0 };
+    if (!t) return out;
+    t.forEach((v, k) => {
+      if (v > out.votes) { out.votes = v; out.keys = [k]; }
+      else if (v === out.votes && v > 0) out.keys.push(k);
+    });
+    if (out.votes <= 0) out.keys = [];
+    return out;
+  }
+
+  function buildTally(rows) {
+    const map = new Map();
+    (rows || []).forEach(r => {
+      if (!r || !r.set_id || !r.candidate_nickname) return;
+      const n = Number(r.votes);
+      const add = (isNaN(n) || n < 1) ? 1 : n;
+      let m = map.get(r.set_id);
+      if (!m) { m = new Map(); map.set(r.set_id, m); }
+      const k = norm(r.candidate_nickname);
+      m.set(k, (m.get(k) || 0) + add);
+    });
+    return map;
+  }
+
+  /** 세트 MVP 획득 횟수 (동률 1위도 각각 1회로 집계) */
+  function computeMvpCounts() {
+    const counts = new Map();
+    state.matches.forEach(m => {
+      (m.sets || []).forEach(s => {
+        if (!s.id) return;
+        setLeaders(s.id).keys.forEach(k => counts.set(k, (counts.get(k) || 0) + 1));
+      });
+    });
+    return counts;
+  }
+
+  function mvpCountOf(player) {
+    if (!player || !player.nickname) return 0;
+    return state.mvpCounts.get(norm(player.nickname)) || 0;
+  }
+
+  function findMatchBySet(setId) {
+    for (let i = 0; i < state.matches.length; i++) {
+      const sets = state.matches[i].sets || [];
+      for (let j = 0; j < sets.length; j++) {
+        if (sets[j].id === setId) return { match: state.matches[i], set: sets[j] };
+      }
+    }
+    return null;
+  }
+
+  async function loadVotes() {
+    try {
+      const rows = await api.listVotes();
+      state.votes = buildTally(rows);
+      state.voteError = '';
+    } catch (e) {
+      console.warn('MVP 투표를 불러오지 못했습니다.', e);
+      state.votes = new Map();
+      state.voteError = errMsg(e);
+    }
+    state.mvpCounts = computeMvpCounts();
+  }
+
+  /** 이 경기에 나온 10명 (닉네임 기준 중복 제거) */
+  function mvpCandidates(match) {
+    const out = [];
+    const seen = {};
+    const push = (side, team) => {
+      (team || []).forEach(mem => {
+        if (!mem || !mem.nickname) return;
+        const k = norm(mem.nickname);
+        if (seen[k]) return;
+        seen[k] = true;
+        out.push({ nickname: mem.nickname, pos: mem.pos || '', side: side });
+      });
+    };
+    push('blue', match.blue_team);
+    push('red', match.red_team);
+    return out;
+  }
+
+  function voteWidgetHtml(match, set, compact) {
+    if (!set || !set.id) return '';
+    const title = '\ud83d\udc51 Set ' + esc(set.set_no) + ' MVP';
+    const wrapOpen = '<div class="mvp-box' + (compact ? ' compact' : '') + '" data-set="' + esc(set.id) +
+      '" data-compact="' + (compact ? '1' : '0') + '">';
+
+    if (state.voteError) {
+      return wrapOpen +
+        '<div class="mvp-head"><span class="mvp-title">' + title + '</span></div>' +
+        '<p class="mvp-note">투표 기능이 아직 서버에 없습니다. Supabase SQL Editor에서 <code>schema.sql</code> 패치를 실행하면 이 자리에 투표가 켜집니다.</p>' +
+        '</div>';
+    }
+
+    const cands = mvpCandidates(match);
+    if (!cands.length) return '';
+
+    const mine = myVoteOf(set.id);
+    const total = setVoteTotal(set.id);
+    const L = setLeaders(set.id);
+    const leaderNames = cands
+      .filter(c => L.keys.indexOf(norm(c.nickname)) >= 0)
+      .map(c => c.nickname);
+
+    const head = '<div class="mvp-head">' +
+      '<span class="mvp-title">' + title + '</span>' +
+      '<span class="mvp-meta">' +
+      (total ? total + '표' : '아직 표 없음') +
+      (leaderNames.length ? ' \u00b7 \ud83d\udc51 MVP ' + esc(leaderNames.join(', ')) + ' ' + L.votes + '표' : '') +
+      (mine ? ' \u00b7 내 선택 ' + esc(mine) : '') +
+      '</span></div>';
+
+    const rows = cands.map(c => {
+      const n = voteCount(set.id, c.nickname);
+      const isMine = !!mine && norm(mine) === norm(c.nickname);
+      const isLeader = n > 0 && n === L.votes;
+      const pct = total ? Math.max(4, Math.round((n / total) * 100)) : 0;
+      return '<button type="button" class="mvp-cand ' + c.side +
+        (isMine ? ' mine' : '') + (isLeader ? ' leader' : '') + '"' +
+        ' data-action="vote-mvp" data-set="' + esc(set.id) + '" data-nick="' + esc(c.nickname) + '"' +
+        ' aria-pressed="' + (isMine ? 'true' : 'false') + '"' +
+        ' title="' + esc(c.nickname) + '에게 투표">' +
+        '<span class="mvp-bar" style="width:' + pct + '%"></span>' +
+        '<span class="mvp-name">' + (isLeader ? '<span class="crown">\ud83d\udc51</span>' : '') + esc(c.nickname) +
+        (POS_KO[c.pos] ? '<small>' + esc(POS_KO[c.pos]) + '</small>' : '') + '</span>' +
+        '<span class="mvp-cnt">' + n + '</span>' +
+        '</button>';
+    }).join('');
+
+    return wrapOpen + head +
+      '<div class="mvp-cands">' + rows + '</div>' +
+      (compact ? '' : '<p class="mvp-note">이름을 누르면 그 선수에게 투표합니다. 한 세트에 1표이고, 다른 선수를 누르면 표가 옮겨집니다.</p>') +
+      '</div>';
+  }
+
+  async function castVote(setId, nickname) {
+    const found = findMatchBySet(setId);
+    if (!found) { toast('세트 정보를 찾을 수 없습니다. 새로고침해 주세요.', 'err'); return; }
+    if (state.voteError) { toast('투표 기능이 아직 서버에 없습니다. SQL 패치를 실행해 주세요.', 'err'); return; }
+    const token = voterToken();
+    const prev = myVoteOf(setId);
+    try {
+      await api.voteMvp(setId, nickname, token);
+      rememberMyVote(setId, nickname);
+      await loadVotes();
+      refreshVotes();
+      toast((prev && norm(prev) !== norm(nickname))
+        ? nickname + ' 님으로 표를 옮겼습니다.'
+        : nickname + ' 님에게 MVP 투표했습니다.', 'ok');
+    } catch (e) {
+      console.error(e);
+      toast('투표 실패: ' + errMsg(e), 'err');
+    }
+  }
+
+  /** 투표 직후 — 히스토리의 details 열림 상태를 유지하며 투표칸만 새로 그림 */
+  function refreshVotes() {
+    state.mvpCounts = computeMvpCounts();
+    $$('#historyRoot .mvp-box[data-set]').forEach(box => {
+      const found = findMatchBySet(box.dataset.set);
+      if (!found) return;
+      const tmp = document.createElement('div');
+      tmp.innerHTML = voteWidgetHtml(found.match, found.set, box.dataset.compact === '1');
+      const next = tmp.firstElementChild;
+      if (next) box.replaceWith(next);
+    });
+    renderMvp();
+    renderPlayers();
+  }
+
+  function setVoteCard(match, set) {
+    const sideHtml = (sd, label) => {
+      const team = (sd === 'blue' ? match.blue_team : match.red_team) || [];
+      const picks = set[sd + '_picks'] || {};
+      const items = team.map(mem =>
+        '<li><span class="p">' + esc(POS_KO[mem.pos] || '') + '</span><b>' + esc(mem.nickname) + '</b>' +
+        (picks[mem.pos] ? '<span class="ch">' + champImg(picks[mem.pos]) + esc(picks[mem.pos]) + '</span>' : '') + '</li>'
+      ).join('');
+      return '<div class="scteam ' + sd + '"><h5>' + label + '</h5><ul>' +
+        (items || '<li><b>\u2014</b></li>') + '</ul></div>';
+    };
+    const cls = set.winner === 'blue' ? ' blue' : set.winner === 'red' ? ' red' : '';
+    const txt = set.winner === 'blue' ? '블루 승' : set.winner === 'red' ? '레드 승' : '미정';
+    return '<article class="setcard">' +
+      '<div class="setcard-head">' +
+      '<span class="sno">SET ' + esc(set.set_no) + '</span>' +
+      '<span class="res' + cls + '">' + txt + '</span>' +
+      '<span class="grow"></span>' +
+      '<span class="small">' + (set.fear_mode === 'hard' ? '하드 피어리스' : '피어리스') + '</span>' +
+      '</div>' +
+      '<div class="setcard-body">' + sideHtml('blue', '블루') + sideHtml('red', '레드') + '</div>' +
+      voteWidgetHtml(match, set, false) +
+      '</article>';
+  }
+
+  function renderMvp() {
+    const root = $('#mvpRoot');
+    if (!root) return;
+    const meta = $('#mvpMeta');
+    const matches = state.matches;
+    let total = 0;
+    state.votes.forEach(t => { t.forEach(v => { total += v; }); });
+    if (meta) meta.textContent = matches.length ? '총 ' + matches.length + '경기 \u00b7 ' + total + '표' : '경기 없음';
+
+    if (!matches.length) {
+      root.innerHTML =
+        '<div class="empty"><div class="big">\ud83d\udc51</div><h3>아직 저장된 경기가 없습니다</h3>' +
+        '<p>관리자가 경기를 저장하면 세트마다 MVP 투표를 열 수 있습니다.</p>' +
+        '<div class="row"><button class="btn ghost small" data-action="go-sets">세트 진행으로</button></div></div>';
+      return;
+    }
+
+    let sel = state.mvpMatchId;
+    if (!sel || !matches.some(m => m.id === sel)) sel = matches[0].id;
+    state.mvpMatchId = sel;
+
+    const chips = matches.slice(0, 40).map(m => {
+      const sets = m.sets || [];
+      const b = m.blue_score != null ? m.blue_score : sets.filter(s => s.winner === 'blue').length;
+      const r = m.red_score != null ? m.red_score : sets.filter(s => s.winner === 'red').length;
+      let v = 0;
+      sets.forEach(s => { v += setVoteTotal(s.id); });
+      return '<button type="button" class="mvpbar-chip' + (m.id === sel ? ' on' : '') + '" data-action="mvp-match" data-id="' + esc(m.id) + '">' +
+        '<b>' + fmtDate(m.played_on) + '</b>' +
+        '<span>' + b + ' : ' + r + ' \u00b7 ' + v + '표</span>' +
+        '</button>';
+    }).join('');
+
+    const match = matches.filter(m => m.id === sel)[0];
+    const sets = (match.sets || []).slice().sort((a, b) => a.set_no - b.set_no);
+
+    const head = '<div class="mvphead">' +
+      '<div class="mmatch">' + fmtDate(match.played_on) +
+      (match.note ? ' <span>' + esc(match.note) + '</span>' : '') + '</div>' +
+      '<div class="msides">' +
+      '<span class="b">' + esc((match.blue_team || []).map(x => x.nickname).join(' \u00b7 ')) + '</span>' +
+      '<span class="vs">VS</span>' +
+      '<span class="r">' + esc((match.red_team || []).map(x => x.nickname).join(' \u00b7 ')) + '</span>' +
+      '</div></div>';
+
+    root.innerHTML = '<div class="mvpbar">' + chips + '</div>' + head +
+      (sets.length
+        ? sets.map(s => setVoteCard(match, s)).join('')
+        : '<div class="empty"><p>이 경기에는 저장된 세트가 없습니다.</p></div>');
+  }
+
+  /* ---------------------------------------------------------
      7. 렌더 — 헤더
      --------------------------------------------------------- */
   function renderHeader() {
@@ -421,7 +807,7 @@
         '<span class="who">' +
         '<span class="nick">' + esc(p.nickname) + '</span>' +
         '<span class="meta">' +
-        '<span class="' + tierClass(p.current_tier) + '">' + esc(tierLabel(p.current_tier, p.current_div)) + '</span>' +
+        '<span class="tierline">' + tierPairHtml(p) + '</span>' +
         '<span class="pos-tag">' + esc(POS_KO[p.main_pos] || '-') + '</span>' +
         (p.sub_pos ? '<span class="pos-tag sub">' + esc(POS_KO[p.sub_pos]) + '</span>' : '') +
         '<span class="pos-tag sub">' + score.toFixed(1) + 'p</span>' +
@@ -471,6 +857,7 @@
           '<span class="pchip ' + cls + '">' + esc(POS_KO[a.pos]) + '</span>' +
           '<span class="p">' + esc(a.p.nickname) + '</span>' +
           '<span class="fit ' + a.fit + '">' + FIT_LABEL[a.fit] + '</span>' +
+          '<span class="ttier">' + tierPairHtml(a.p) + '</span>' +
           '</div>'
         ).join('') +
         '</div>';
@@ -758,7 +1145,7 @@
       return;
     }
 
-    root.innerHTML = list.map(m => {
+    root.innerHTML = list.map((m, mi) => {
       const sets = m.sets || [];
       const mode = (sets[0] && sets[0].fear_mode) || m.fear_mode || 'fearless';
       const blue = m.blue_team || [];
@@ -773,13 +1160,16 @@
       const setRows = sets.map(s => {
         const picks = (side) => POS_KEYS.map(pos => {
           const ch = (s[side + '_picks'] || {})[pos];
-          return ch ? '<span><b>' + esc(POS_KO[pos]) + '</b> ' + esc(ch) + '</span>' : '';
-        }).filter(Boolean).join(' · ') || '<span style="color:#4a5b7d">기록 없음</span>';
-        return '<div class="hset">' +
+          return ch ? '<span class="hpick">' + champImg(ch) + '<b>' + esc(POS_KO[pos]) + '</b> ' + esc(ch) + '</span>' : '';
+        }).filter(Boolean).join('') || '<span style="color:#4a5b7d">기록 없음</span>';
+        return '<div class="hset-wrap">' +
+          '<div class="hset">' +
           '<div class="sno">Set ' + s.set_no + '</div>' +
           '<div class="picks">' + picks('blue') + '</div>' +
           '<div class="picks">' + picks('red') + '</div>' +
           '<div class="res ' + (s.winner || '') + '">' + (s.winner === 'blue' ? '블루 승' : s.winner === 'red' ? '레드 승' : '미정') + '</div>' +
+          '</div>' +
+          '<div class="hset-mvp">' + voteWidgetHtml(m, s, true) + '</div>' +
           '</div>';
       }).join('');
 
@@ -796,7 +1186,7 @@
         '<div class="col blue"><h5>블루</h5>' + teamUl(blue) + '</div>' +
         '<div class="col red"><h5>레드</h5>' + teamUl(red) + '</div>' +
         '</div>' +
-        (sets.length ? '<details class="hsets"><summary>세트별 픽 보기 (' + sets.length + '세트)</summary>' + setRows + '</details>' : '') +
+        (sets.length ? '<details class="hsets"' + (mi === 0 ? ' open' : '') + '><summary>세트별 픽 · MVP 투표 (' + sets.length + '세트)</summary>' + setRows + '</details>' : '') +
         '</article>';
     }).join('');
   }
@@ -817,6 +1207,7 @@
         return rb - ra;
       }
       if (sort === 'games') return statFor(b).games - statFor(a).games;
+      if (sort === 'mvp') return (mvpCountOf(b) - mvpCountOf(a)) || (playerScore(b, state.weight) - playerScore(a, state.weight));
       return playerScore(b, state.weight) - playerScore(a, state.weight);
     });
 
@@ -825,14 +1216,14 @@
         '<div class="empty"><div class="big">👥</div><h3>등록된 선수가 없습니다</h3>' +
         '<p>선수 닉네임과 티어, 포지션을 등록하면 밸런싱과 전적 집계가 시작됩니다.</p>' +
         '<div class="row">' +
-        '<button class="btn primary small admin-only" data-action="add-player">＋ 선수 등록</button>' +
+        '<button class="btn primary small" data-action="add-player">＋ 선수 추가</button>' +
         (USE_REMOTE ? '' : '<button class="btn ghost small" data-action="demo">예시 데이터 넣기</button>') +
         '</div></div>';
       return;
     }
 
     const head = '<div class="tr th">' +
-      '<div>닉네임</div><div>최고 티어</div><div>현재 티어</div><div>포지션</div><div>전적</div><div>승률</div><div>최근 챔피언</div><div></div>' +
+      '<div>닉네임</div><div>최고 티어</div><div>현재 티어</div><div>포지션</div><div>전적</div><div>승률</div><div>MVP</div><div>최근 챔피언</div><div></div>' +
       '</div>';
 
     const rows = players.map(p => {
@@ -848,6 +1239,7 @@
         '<div class="cell pos" data-label="포지션">' + esc(POS_KO[p.main_pos] || '-') + (p.sub_pos ? ' / ' + esc(POS_KO[p.sub_pos]) : '') + '</div>' +
         '<div class="cell wl" data-label="전적">' + (st.games ? st.w + '승 ' + st.l + '패' : '—') + '</div>' +
         '<div class="cell wr' + wrCls + '" data-label="승률">' + (st.rate == null ? '—' : st.rate + '%') + '</div>' +
+        '<div class="cell mvpcount" data-label="MVP">' + (mvpCountOf(p) ? '<span class="crown">👑</span> ' + mvpCountOf(p) : '—') + '</div>' +
         '<div class="cell champs" data-label="최근">' + champs + '</div>' +
         '<div class="acts admin-only">' +
         '<button class="btn tiny ghost" data-action="edit-player" data-id="' + esc(p.id) + '">수정</button>' +
@@ -857,16 +1249,18 @@
     }).join('');
 
     root.innerHTML = '<div class="table">' + head + rows + '</div>' +
-      (USE_REMOTE && !state.admin ? '<p class="hint-text" style="margin-top:15px">선수 등록·수정은 🔒 구경 모드에서 🔓 관리자 모드로 바꾼 뒤 가능합니다.</p>' : '');
+      '<p class="hint-text" style="margin-top:15px">누구나 <b>선수를 추가</b>할 수 있습니다. 선수 <b>수정·삭제</b>와 경기 <b>저장·삭제</b>는 🔓 관리자 모드에서만 가능합니다.</p>';
   }
 
   function renderAll() {
     state.stats = computeStats();
+    state.mvpCounts = computeMvpCounts();
     renderHeader();
     renderLoadError();
     renderBalance();
     renderDraft();
     renderHistory();
+    renderMvp();
     renderPlayers();
   }
 
@@ -1061,7 +1455,7 @@
   }
 
   function setView(name) {
-    if (['balance', 'sets', 'history', 'players'].indexOf(name) < 0) name = 'balance';
+    if (['balance', 'sets', 'history', 'players', 'mvp'].indexOf(name) < 0) name = 'balance';
     state.view = name;
     $$('.view').forEach(el => { el.hidden = el.dataset.view !== name; });
     $$('.tab').forEach(b => b.classList.toggle('active', b.dataset.view === name));
@@ -1084,6 +1478,7 @@
       state.players = state.players || [];
       state.matches = state.matches || [];
     }
+    await loadVotes();
     state.loading = false;
     renderAll();
   }
@@ -1305,7 +1700,7 @@
     const p = player || {};
     const isEdit = !!player;
     openModal({
-      title: isEdit ? '선수 수정' : '선수 등록',
+      title: isEdit ? '선수 수정' : '선수 추가',
       body:
         '<div class="field"><label for="fNick">닉네임 *</label><input id="fNick" type="text" value="' + esc(p.nickname || '') + '" placeholder="소환사 닉네임" maxlength="24"></div>' +
         '<div class="fgrid">' +
@@ -1317,9 +1712,12 @@
         '<div class="field"><label for="fSub">부 포지션</label>' + posSelect('fSub', p.sub_pos || '', true) + '</div>' +
         '</div>' +
         '<p class="hint-text">마스터 이상은 세부 단계가 없습니다. (선택 값은 무시됩니다)</p>' +
+        (isEdit
+          ? '<p class="hint-text">선수 수정은 관리자만 할 수 있습니다.</p>'
+          : '<p class="hint-text">누구나 선수를 추가할 수 있습니다. 추가한 뒤 수정·삭제는 관리자만 할 수 있습니다.</p>') +
         '<div class="err" id="fErr"></div>',
       foot: '<button class="btn ghost small" data-close="1">취소</button>' +
-        '<button class="btn primary small" id="fSave">' + (isEdit ? '수정' : '등록') + '</button>'
+        '<button class="btn primary small" id="fSave">' + (isEdit ? '수정' : '추가') + '</button>'
     });
 
     const syncDiv = () => {
@@ -1361,13 +1759,17 @@
       }
 
       try {
-        if (!state.admin) { err.textContent = '관리자 모드에서만 저장할 수 있습니다.'; return; }
-        await api.upsertPlayer(state.passcode, row);
+        if (isEdit) {
+          if (!state.admin) { err.textContent = '선수 수정은 관리자 모드에서만 할 수 있습니다.'; return; }
+          await api.upsertPlayer(state.passcode, row);
+        } else {
+          await api.addPlayer(row);
+        }
         closeModal();
         await loadData();
-        toast(isEdit ? '선수 정보를 수정했습니다.' : '선수를 등록했습니다.', 'ok');
+        toast(isEdit ? '선수 정보를 수정했습니다.' : '선수를 추가했습니다.', 'ok');
       } catch (e) {
-        err.textContent = (e.message || e.details || String(e));
+        err.textContent = errMsg(e);
       }
     });
   }
@@ -1469,6 +1871,8 @@
       case 'save-match': saveMatch(); break;
       case 'reset-draft': resetDraft(); break;
       case 'add-player': openPlayerForm(null); break;
+      case 'vote-mvp': castVote(el.dataset.set, el.dataset.nick); break;
+      case 'mvp-match': state.mvpMatchId = el.dataset.id; renderMvp(); break;
       case 'edit-player': {
         const p = state.players.find(x => x.id === el.dataset.id);
         if (p) openPlayerForm(p);

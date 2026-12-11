@@ -38,6 +38,7 @@
     <nav class="tabs" id="tabs" aria-label="메뉴">
       <button class="tab" data-view="balance">밸런싱</button>
       <button class="tab" data-view="sets">세트 진행</button>
+      <button class="tab" data-view="mvp">MVP 투표</button>
       <button class="tab" data-view="history">기록</button>
       <button class="tab" data-view="players">플레이어</button>
     </nav>
@@ -110,6 +111,18 @@
     <div id="draftRoot"></div>
   </section>
 
+  <!-- ============ MVP 투표 ============ -->
+  <section class="view" id="view-mvp" data-view="mvp" hidden>
+    <div class="view-head">
+      <div>
+        <h1>세트 MVP 투표</h1>
+        <p class="lede">경기를 고르고 세트마다 MVP를 뽑아 주세요. 참가자·구경꾼 누구나 투표할 수 있고, 한 브라우저당 세트마다 1표입니다.</p>
+      </div>
+      <div class="head-chip" id="mvpMeta"></div>
+    </div>
+    <div id="mvpRoot"></div>
+  </section>
+
   <!-- ============ 기록 ============ -->
   <section class="view" id="view-history" data-view="history" hidden>
     <div class="view-head">
@@ -127,16 +140,17 @@
     <div class="view-head">
       <div>
         <h1>플레이어</h1>
-        <p class="lede">내전 풀에 등록된 인원과 누적 전적입니다.</p>
+        <p class="lede">내전 풀에 등록된 인원과 누적 전적입니다. 누구나 선수를 추가할 수 있습니다.</p>
       </div>
       <div class="head-actions">
         <select id="playerSort" class="select" aria-label="정렬">
           <option value="score">점수 높은 순</option>
           <option value="winrate">승률 높은 순</option>
           <option value="games">경기 많은 순</option>
+          <option value="mvp">MVP 많은 순</option>
           <option value="name">이름 순</option>
         </select>
-        <button class="btn primary small admin-only" id="addPlayer" type="button">＋ 선수 등록</button>
+        <button class="btn primary small" id="addPlayer" type="button">＋ 선수 추가</button>
       </div>
     </div>
     <div id="playersRoot"></div>
