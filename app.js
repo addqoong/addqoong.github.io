@@ -708,8 +708,13 @@
     state.votes.forEach(t => { t.forEach(v => { total += v; }); });
     if (meta) meta.textContent = matches.length ? '총 ' + matches.length + '경기 \u00b7 ' + total + '표' : '경기 없음';
 
+    const warn = state.voteError
+      ? '<div class="banner"><span>\u26a0\ufe0f</span><div><b>MVP 투표가 아직 서버에 없습니다.</b><br>' +
+        'Supabase 대시보드 → SQL Editor 에서 <code>patch-2026-12-11-mvp.sql</code> 내용을 붙여넣고 RUN 하면 이 화면에서 바로 투표할 수 있습니다.</div></div>'
+      : '';
+
     if (!matches.length) {
-      root.innerHTML =
+      root.innerHTML = warn +
         '<div class="empty"><div class="big">\ud83d\udc51</div><h3>아직 저장된 경기가 없습니다</h3>' +
         '<p>관리자가 경기를 저장하면 세트마다 MVP 투표를 열 수 있습니다.</p>' +
         '<div class="row"><button class="btn ghost small" data-action="go-sets">세트 진행으로</button></div></div>';
@@ -744,7 +749,7 @@
       '<span class="r">' + esc((match.red_team || []).map(x => x.nickname).join(' \u00b7 ')) + '</span>' +
       '</div></div>';
 
-    root.innerHTML = '<div class="mvpbar">' + chips + '</div>' + head +
+    root.innerHTML = warn + '<div class="mvpbar">' + chips + '</div>' + head +
       (sets.length
         ? sets.map(s => setVoteCard(match, s)).join('')
         : '<div class="empty"><p>이 경기에는 저장된 세트가 없습니다.</p></div>');
