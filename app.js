@@ -194,6 +194,20 @@
       .concat(subsOf(p).map(x => posBadge(x, false)))
       .filter(Boolean).join('');
   }
+  /** 참가자 칩용 — 글자 라벨 없이 아이콘만 남긴 포지션 배지 (주=진한 채움 / 부=옅은 톤) */
+  function posMiniBadge(pos, isMain) {
+    if (!pos) return '';
+    const label = (isMain ? '주 포지션 ' : '부 포지션 ') + (POS_KO[pos] || pos);
+    return '<span class="pos-tag pos-mini ' + (isMain ? 'pos-main' : 'pos-sub') + '"' +
+      ' title="' + esc(label) + '" aria-label="' + esc(label) + '">' + posIcon(pos) + '</span>';
+  }
+  /** 주 포지션 + 부 포지션 전부 (최대 4개) */
+  function posMiniHtml(p) {
+    if (!p) return '';
+    return [posMiniBadge(p.main_pos, true)]
+      .concat(subsOf(p).map(x => posMiniBadge(x, false)))
+      .filter(Boolean).join('');
+  }
 
   /* --- 라이트 / 다크 테마 --- */
   const THEME_COLOR = { dark: '#070912', light: '#f6f2ea' };
@@ -1515,8 +1529,9 @@
     const chipHtml = (p, idx) => {
       const isWait = idx >= c.target;
       const aff = affOf(p)[0] || '';
+      const posHtml = posMiniHtml(p);
       return '<span class="echip' + (isWait ? ' wait' : '') + '">' +
-        posIcon(p.main_pos) +
+        (posHtml ? '<span class="echip-pos">' + posHtml + '</span>' : '') +
         '<b>' + esc(p.nickname) + '</b>' +
         (aff ? '<small class="echip-aff">' + esc(aff) + '</small>' : '') +
         (isWait ? '<small class="echip-wait">대기</small>' : '') +

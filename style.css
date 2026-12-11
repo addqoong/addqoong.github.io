@@ -1270,6 +1270,16 @@ body:not(.is-host) .viewer-hint{display:inline}
   padding:5px 8px 5px 9px;border-radius:999px;border:1px solid var(--line-2);
   background:var(--w03);color:var(--text-dim);max-width:100%}
 .echip .pos-ico{width:14px;height:14px;flex:none}
+/* 칩 안 포지션 배지 — 주 포지션은 진한 채움, 부 포지션은 옅은 틴트. 아이콘만으로 구분해 칩을 가늘게 유지합니다. */
+.echip-pos{display:inline-flex;align-items:center;gap:3px;flex:none;margin-right:1px}
+.echip .pos-tag.pos-mini{display:inline-grid;place-items:center;padding:2px;border-radius:7px;line-height:0}
+.echip .pos-tag.pos-mini .pos-ico{width:15px;height:15px;display:block;vertical-align:0}
+.echip .pos-tag.pos-mini.pos-main{padding:2.5px}
+.echip .pos-tag.pos-mini.pos-main .pos-ico{width:16px;height:16px}
+.echip .pos-tag.pos-mini.pos-sub .pos-ico{width:14px;height:14px}
+[data-theme="light"] .echip .pos-tag.pos-mini.pos-sub{background:rgba(61,123,255,.14);border-color:rgba(61,123,255,.30)}
+[data-theme="dark"] .echip .pos-tag.pos-mini.pos-sub{background:rgba(99,164,255,.16);border-color:rgba(99,164,255,.34)}
+.echip.wait .pos-tag.pos-mini{opacity:.75}
 .echip b{font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .echip .echip-aff{font-size:10px;font-weight:700;color:var(--muted);white-space:nowrap}
 .echip.wait{border-style:dashed;color:var(--muted);background:transparent}
