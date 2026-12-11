@@ -3078,6 +3078,9 @@
     debounce: null,     // Realtime 디바운스 타이머
     poll: null,         // 4초 백업 타이머
     channel: null,      // Supabase Realtime 채널
+    channelId: 0,       // 채널 세대 (이전 채널 콜백 무시)
+    realtimeError: '',  // 구독 거절 사유 (patch-realtime.sql 미실행 등)
+    lastTry: 0,         // 마지막 재구독 시도 시각
     mode: 'off'         // 'live'(실시간) | 'poll'(자동 동기화) | 'off'(로컬)
   };
 
@@ -3129,21 +3132,48 @@
 
   function startRealtime() {
     if (!USE_REMOTE || !sb || typeof sb.channel !== 'function') return false;
+    if (sync.channel) {                         // 이전 채널 정리 (재구독)
+      const old = sync.channel;
+      sync.channel = null;
+      try {
+        const p = sb.removeChannel(old);
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch (e) { /* 이미 닫힌 채널 */ }
+    }
+    const mine = ++sync.channelId;
+    sync.realtimeError = '';
     let channel = null;
     try {
       channel = sb.channel('lol-custom-live');
+      // 테이블이 publication 에 없으면 서버가 이 시스템 메시지로 거절합니다.
+      // → 거절되면 ● 자동 동기화 로 표시하고, 다시 시도합니다.
+      channel.on('system', {}, payload => {
+        if (mine !== sync.channelId) return;
+        if (payload && payload.status === 'error') {
+          sync.realtimeError = String(payload.message || 'error');
+          setSyncLabel('poll');
+          console.info('실시간 구독이 거절되어 4초 자동 동기화로 동작합니다. ' +
+            'Realtime 을 켜려면 SQL Editor에서 patch-realtime.sql 을 실행하세요.', sync.realtimeError);
+        }
+      });
       SYNC_TABLES.forEach(table => {
         channel = channel.on('postgres_changes',
           { event: '*', schema: 'public', table: table },
           () => scheduleRealtimeRefresh());
       });
       channel.subscribe(status => {
-        const live = status === 'SUBSCRIBED';
-        setSyncLabel(live ? 'live' : 'poll');
-        if (!live && status !== 'SUBSCRIBING') {
-          console.info('실시간 구독을 열지 못했습니다(' + status + '). 4초 자동 동기화로 최신 상태를 유지합니다. ' +
-            'Realtime 을 켜려면 SQL Editor에서 patch-realtime.sql 을 실행하세요.');
+        if (mine !== sync.channelId) return;
+        if (status !== 'SUBSCRIBED') {
+          setSyncLabel('poll');
+          if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+            console.info('실시간 연결이 끊겨(' + status + ') 4초 자동 동기화로 계속 진행합니다.');
+          }
+          return;
         }
+        // SUBSCRIBED 직후에 거절 메시지가 올 수 있어서, 잠깐 기다렸다가 ● 실시간 으로 바꿉니다.
+        setTimeout(() => {
+          if (mine === sync.channelId && !sync.realtimeError) setSyncLabel('live');
+        }, 900);
       });
       sync.channel = channel;
       return true;
@@ -3152,6 +3182,15 @@
       sync.channel = null;
       return false;
     }
+  }
+
+  /** 자동 동기화로 돌고 있을 때만, 이따금 다시 구독해 본다 (patch 를 실행한 뒤 재로그인 없이). */
+  function retryRealtime() {
+    if (!USE_REMOTE || sync.mode === 'live') return;
+    const now = Date.now();
+    if (now - sync.lastTry < 60000) return;   // 1분에 한 번만
+    sync.lastTry = now;
+    startRealtime();
   }
 
   function startAutoSync() {
@@ -3166,10 +3205,10 @@
 
     // 2) 탭이 다시 보이거나 창에 포커스가 돌아올 때 즉시 1회
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') refreshAll({ silent: true });
+      if (document.visibilityState === 'visible') { refreshAll({ silent: true }); retryRealtime(); }
       else if (sync.pending) setSyncLabel();
     });
-    window.addEventListener('focus', () => refreshAll({ silent: true }));
+    window.addEventListener('focus', () => { refreshAll({ silent: true }); retryRealtime(); });
 
     // 3) 입력이 끝나면 미뤄 둔 반영
     document.addEventListener('focusout', () => setTimeout(flushPendingSync, 80));
@@ -4013,6 +4052,7 @@
     setView(location.hash.replace('#', '') || 'balance');
     refreshAll().then(restoreRole);
     // 실시간 반영 — Realtime(즉시) + 4초 자동 동기화(백업)
+    sync.lastTry = Date.now();
     startRealtime();
     startAutoSync();
   }
