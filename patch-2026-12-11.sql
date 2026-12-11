@@ -411,3 +411,11 @@ grant execute on function public.delete_affiliation(text, text)  to anon, authen
 grant execute on function public.save_match(text, jsonb)         to anon, authenticated;
 grant execute on function public.vote_set_mvp(uuid, text, text)  to anon, authenticated;
 grant execute on function public.list_mvp_tally()                to anon, authenticated;
+
+-- ------------------------------------------------------------
+-- 5) (선택) 기존 선수 소속 한 번에 지정하기
+--    이미 등록된 선수를 모두 '석화고'로 채우고 싶을 때만 아래 두 줄의
+--    맨 앞 '-- ' 를 지우고 실행하세요. (지금은 주석 처리)
+-- ------------------------------------------------------------
+-- update public.players set affiliations = array['석화고'] where coalesce(array_length(affiliations,1),0) = 0;
+-- select nickname, affiliations from public.players order by nickname;
