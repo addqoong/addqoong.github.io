@@ -10,6 +10,6 @@
    ⚠️ service_role 키는 절대 여기에 넣지 마세요. anon 키만 씁니다.
    ============================================================ */
 window.APP_CONFIG = {
-  SUPABASE_URL: "",       // 예: "https://abcdefghijklmnop.supabase.co"
+  SUPABASE_URL: "https://tnwqjepgkhysrhkavpqc.supabase.co",  // 프로젝트 URL
   SUPABASE_ANON_KEY: ""   // 예: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...."
 };
